@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ImmichMcpError, InputError } from "../errors.js";
+import { ImmichMcpError, InputError, toImmichError } from "../errors.js";
 import { ImmichClient } from "../immich/client.js";
 import { PhotoLibrary } from "../library/PhotoLibrary.js";
 import { type Ffmpeg, runFfmpeg } from "../video/ffmpeg.js";
@@ -43,6 +43,7 @@ const ppm = ({ width, height, rgb }: Picture) =>
 function fakeFfmpeg(frame: (seconds: number, signal?: AbortSignal) => unknown = () => undefined) {
   const seeks: number[] = [];
   const run: Ffmpeg = async (args, { input, signal } = {}) => {
+    signal?.throwIfAborted();
     if (input) return Buffer.from("sheet");
     const seconds = Number(args[args.indexOf("-ss") + 1]);
     seeks.push(seconds);
@@ -169,6 +170,17 @@ describe("viewVideo", () => {
     expect(frames.times).toHaveLength(7);
     expect(frames.missing).toEqual(["0:52", "0:59"]);
     await expect(setup(broken(-1)).library.viewVideo(IDS.video)).rejects.toThrow(/damaged/);
+  });
+
+  it("shows the frames it has when time runs out", async () => {
+    const slow = fakeFfmpeg((seconds, signal) => (seconds > 20 ? stall({ signal }) : undefined));
+    const { frames } = await setup(slow.run).library.viewVideo(IDS.video, {}, 200);
+    expect(frames.times).toEqual(["0:03", "0:10", "0:17"]);
+    expect(frames.missing).toEqual(["0:24", "0:31", "0:38", "0:45", "0:52", "0:59"]);
+
+    const stuck = fakeFfmpeg((_, signal) => stall({ signal }));
+    const error = await setup(stuck.run).library.viewVideo(IDS.video, {}, 200).catch(toImmichError);
+    expect(error).toMatchObject({ retryable: true, message: expect.stringMatching(/in time/) });
   });
 
   it("starts with the first frame when Immich does not know how long the video is", async () => {
