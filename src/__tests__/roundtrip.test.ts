@@ -17,12 +17,20 @@ import { BASE, IDS, MATCHES, READ_PERMISSIONS, fakeImmich } from "./fakeImmich.j
 
 type Era = "legacy" | "modern";
 
+/** What the stand-in for ffmpeg makes of any frames. */
+const SHEET = Buffer.from("sheet");
+
 function library() {
   const fake = fakeImmich();
   const client = new ImmichClient({ baseUrl: BASE, apiKey: "k", timeoutMs: 30_000 }, fake.fetch);
   return {
     fake,
-    library: new PhotoLibrary(client, { publicUrl: BASE, timeZone: "America/Chicago" }),
+    library: new PhotoLibrary(client, {
+      publicUrl: BASE,
+      timeZone: "America/Chicago",
+      ffmpeg: async (_, { input } = {}) =>
+        input ? SHEET : Buffer.from("P6\n1 1\n255\n\0\0\0", "latin1"),
+    }),
   };
 }
 
@@ -95,7 +103,8 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
         idempotentHint: true,
         openWorldHint: true,
       });
-      if (!/^view_photos?$/.test(tool.name)) expect(tool.outputSchema, tool.name).toBeDefined();
+      if (!/^view_(photo|video)s?$/.test(tool.name))
+        expect(tool.outputSchema, tool.name).toBeDefined();
     }
   });
 
@@ -280,6 +289,41 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
         .catch(() => ({ isError: true }));
       expect(refused.isError, String(ids.length)).toBe(true);
     }
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("view_video and view_videos return the frames and when they are", async () => {
+    const { client } = await connect(era);
+    const image = { type: "image", mimeType: "image/jpeg", data: SHEET.toString("base64") };
+    const one = await client.callTool({
+      name: "view_video",
+      arguments: { id: IDS.video, from: "0:20", to: "0:21.5" },
+    });
+    expect(one.isError).toBeFalsy();
+    const [frames, caption] = one.content as any[];
+    expect(frames).toEqual(image);
+    expect(caption.text).toContain("IMG_0003.MOV · 2024-06-15T07:12:00");
+    expect(caption.text).toContain("Frames at 0:20.0, 0:20.2, 0:20.4,");
+    expect(caption.text).toContain("lasts 1:03.");
+    expect(caption.text).toContain(`${BASE}/photos/${IDS.video}`);
+
+    const several = await client.callTool({
+      name: "view_videos",
+      arguments: { ids: [IDS.missing, IDS.video] },
+    });
+    expect(several.content).toEqual([
+      { type: "text", text: `${IDS.video} (lasts 1:03):` },
+      image,
+      { type: "text", text: `Not shown:\n${IDS.missing}: Not found or no asset.read access` },
+    ]);
+  });
+
+  it("view_video refuses a time that is not one before reading anything", async () => {
+    const { client, fake } = await connect(era);
+    const refused = await client
+      .callTool({ name: "view_video", arguments: { id: IDS.video, at: "the end" } })
+      .catch(() => ({ isError: true }));
+    expect(refused.isError).toBe(true);
     expect(fake.calls).toHaveLength(0);
   });
 

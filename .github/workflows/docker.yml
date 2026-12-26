@@ -162,6 +162,7 @@ jobs:
           fi
           [ "$(curl -fsS http://127.0.0.1:3000/healthz)" = "ok" ]
           [ "$(docker exec smoke id -un)" = "node" ]
+          docker exec smoke ffmpeg -version | head -1
 
           # A 2025-era initialize over Streamable HTTP, then tools/list.
           H=(-H 'content-type: application/json' -H 'accept: application/json, text/event-stream')
@@ -174,7 +175,7 @@ jobs:
           TOOLS=$(curl -fsS "${H[@]}" -H "mcp-session-id: $SID" -H 'mcp-protocol-version: 2025-06-18' \
             http://127.0.0.1:3000/mcp -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
           echo "$TOOLS" | grep -o '"name":"[a-z_]*"' | sort -u
-          for tool in search_photos search_photo_text search_photo_metadata get_photo view_photo list_people list_albums; do
+          for tool in search_photos search_photo_text search_photo_metadata get_photo view_photo view_video view_videos list_people list_albums; do
             echo "$TOOLS" | grep -q "\"name\":\"$tool\"" || { echo "::error::tools/list is missing $tool"; exit 1; }
           done
           echo "healthy, running as node, serving every tool"

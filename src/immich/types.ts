@@ -191,7 +191,10 @@ export interface SearchFilter {
   trashedAt?: { eq: null };
 }
 
-export type SearchOrderField = "fileCreatedAt" | "localDateTime" | "fileSizeInBytes" | "rating";
+export interface SearchOrder {
+  field: "fileCreatedAt" | "localDateTime" | "fileSizeInBytes" | "rating";
+  direction: "asc" | "desc";
+}
 
 export interface SmartSearchRequest {
   query: string;
@@ -205,7 +208,7 @@ export interface MetadataSearchRequest {
   size: number;
   cursor?: string;
   filter?: SearchFilter;
-  orderBy?: { field: SearchOrderField; direction: "asc" | "desc" };
+  orderBy?: SearchOrder;
   withExif?: boolean;
   withPeople?: boolean;
 }

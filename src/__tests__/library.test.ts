@@ -584,6 +584,16 @@ describe("searches", () => {
     expect(second.nextCursor).toBeNull();
   });
 
+  it("search by metadata lists the largest files first, with their size", async () => {
+    const { library, fake } = setup();
+    const { photos } = await library.searchByMetadata({ limit: 5, sort: "largest" });
+    const [call] = fake.callsTo("POST", "/api/search/metadata");
+    expect(call.body.orderBy).toEqual({ field: "fileSizeInBytes", direction: "desc" });
+    expect(photos[0]).toMatchObject({ id: IDS.beach, fileSizeBytes: 1234 });
+    const newest = await library.searchByMetadata({ limit: 5 });
+    expect(newest.photos[0]).not.toHaveProperty("fileSizeBytes");
+  });
+
   it("rejects empty queries before calling Immich", async () => {
     const { library, fake } = setup();
     await expect(library.searchByContext({ query: "  ", limit: 5 })).rejects.toThrow(InputError);
