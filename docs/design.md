@@ -21,6 +21,8 @@ Seven tools, chosen around workflows rather than endpoints:
 8. `list_tags` → `GET /tags` (0.4)
 9. `list_cameras` → `GET /search/suggestions` for make, model and lens (0.4)
 10. `view_photos` → `GET /assets/{id}/thumbnail?size=thumbnail` per photo (concurrency 6)
+11. `view_video`, `view_videos` → `GET /assets/{id}`, then parts of
+    `GET /assets/{id}/video/playback`, returned as image content
 
 The Immich app has separate "file name", "description" and "full path or folder" modes; here all
 three are parameters of the metadata search (`path` since 0.4), because a model looking for
@@ -152,6 +154,47 @@ to 25 ids (a full default page of any search) and returns their thumbnails in on
   the container, and the model would have to match grid positions back to ids.
 - **Previews in a batch.** Twenty are about 6 MB and some 30,000 tokens; that is what picking from
   thumbnails first avoids.
+
+# Design: looking into videos
+
+`view_photo` shows the poster frame of a video. An agent could not say what happens in one, nor
+help sort them. An MCP result can hold images and sound but no video, and models take images, so
+the server turns a video into images.
+
+## Decisions
+
+- **`view_video` looks into one video, in two steps.** Nine frames spread over it show where
+  something happens. Then `from` and `to` spread them over that part, and `at` shows one moment
+  large. `view_videos` does the first step, small, for up to 10 videos.
+- **One image per video, with the time written in each frame.** This is the contact sheet that was
+  rejected for photos, and neither reason holds here: ffmpeg is needed anyway, and nothing has to
+  be matched to a grid position. Ten videos would otherwise be 90 images, and claude.ai takes 20
+  in a message.
+- **Frames from the middle of equal parts**, since a video often starts black and ends on the way
+  to the button. A short video gets fewer: closer than half a second they show the same thing.
+- **The frame a player shows at that second.** ffmpeg jumps to the last key frame and decodes from
+  there. Key frames alone would be faster, but a clip of a few seconds can have a single one, and
+  nine times the same frame looks like a video in which nothing happens.
+- **ffmpeg reads from this server, which reads from Immich.** It has to seek, so a pipe will not
+  do, and given Immich's address it would have the API key on its command line. So each call lends
+  it the video at an address on the loopback interface, gone when the call ends. Only the parts
+  asked for are read: nine frames of a 1.2 GB file take about 120 MB.
+- **ffmpeg gets nothing it could give away.** Videos come from anyone, and it parses them. It runs
+  without this server's environment, and takes only the formats a camera or an app writes. A
+  playlist is also a format to ffmpeg, and it would fetch the addresses in it.
+- **What Immich plays**, which is its transcoded copy where it made one: smaller, and with colors
+  meant for ordinary screens.
+- **Bounded.** 40 seconds a call, and three frames decoded at a time over all calls. Each takes up
+  to a core, and about 130 MB for 4K. What was not read in time is named, as for photos.
+- **No sound.** The descriptions tell the model that it has not heard anything.
+- **`sort: "largest"`** on the metadata search, because making room starts with the few videos that
+  take most of it. Those results, and videos in any search, carry `fileSizeBytes`.
+
+### Rejected
+
+- **Frames chosen where the scene changes.** Finding them means decoding the whole video.
+- **Listing the tools only where ffmpeg is installed.** The tool list is the same for everyone and
+  cached. The error says what to install.
 
 # Design: the rest of the filters, and grouped inputs (0.4)
 

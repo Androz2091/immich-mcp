@@ -13,6 +13,8 @@ workflows rather than raw endpoints:
 | `get_photo` | one photo's details and full OCR text | |
 | `view_photo` | the image itself, returned as MCP image content | |
 | `view_photos` | up to 25 photos as thumbnails in one call, to pick the right one | |
+| `view_video` | what happens in a video: up to nine frames in one image, each with its time; then closer, on a part of it or on one moment | "what does the sign say at 0:27?" |
+| `view_videos` | the same for up to 10 videos in one call, small, to find or sort them | "which of these are blurry?" |
 | `list_people` / `list_albums` / `list_tags` / `list_cameras` | the names the filters accept | |
 | `count_photos_by_date` | how many photos each year or month has, for everything or one person, album or tag | "which month did I photograph Ada most?" |
 
@@ -56,6 +58,9 @@ Nothing is ever deleted for good: Immich empties its own trash, after 30 days by
 - **`list_tags` counts photos**: how many carry each tag (`photoCounts`), and which tags no photo
   uses any more (`unusedOnly`), in one call instead of a search per tag.
 - **The model can see the photo** (`view_photo`), to check a match before describing it.
+- **It can look into videos** (`view_video`), though MCP carries no video: the server reads the
+  frames and only the parts of the file they are in. There is no sound.
+- **What takes the most space**: `search_photo_metadata` with `sort: "largest"`.
 
 ## Requirements
 
@@ -66,6 +71,9 @@ Nothing is ever deleted for good: Immich empties its own trash, after 30 days by
   `asset.statistics` for how many photos a search matches in all. Keys made by signing in get
   all six; an older connection gets the missing ones by reconnecting.
 - For the upkeep tools, `asset.delete` as well, and Immich's trash turned on (it is by default).
+
+- `ffmpeg`, to look into videos. The container image has it; from source, install it yourself.
+  Everything else works without it.
 
 ## Run it
 

@@ -49,6 +49,7 @@ const HOW_TO_SEARCH =
   "who/where/when/album/tag/rating/camera/file name -> search_photo_metadata. How many per year or month -> count_photos_by_date. The searches take the same filters " +
   "(people, place, taken, camera, album, tags, rating), given as plain names; list_people, list_albums, list_tags and " +
   "list_cameras show the names a filter accepts. Then use view_photos to pick among results and view_photo to see one before describing it, and get_photo for its details and full text. " +
+  "What happens in a video -> view_video, or view_videos to go through several. " +
   "Share a photo's url so the user can open it in Immich.";
 
 export const INSTRUCTIONS = `Search and look at the user's Immich photo library (read-only). ${HOW_TO_SEARCH}`;
