@@ -15,6 +15,9 @@ const VIDEOS_AT_ONCE = 2;
 /** How long one call may take, below the minute after which common clients give up. */
 export const VIEW_VIDEOS_MS = 40_000;
 
+/** Making the image of the frames takes well under a second. */
+const ENCODE_MS = 10_000;
+
 /** The longer side of a picture: one shown alone, one of a sheet, one of a sheet among others. */
 const SINGLE_PX = 1440;
 const SHEET_PX = 512;
@@ -178,7 +181,7 @@ async function framesAt(
   if (times.length > 1) for (const { picture, name } of shown) drawTime(picture, name);
   const length = lengthOf(asset);
   return {
-    image: await encode(sheet(shown.map(({ picture }) => picture)), ffmpeg, signal),
+    image: await encode(sheet(shown.map(({ picture }) => picture)), ffmpeg),
     times: shown.map(({ name }) => name),
     missing: names.filter((_, index) => !pictures[index]),
     ...(length === undefined ? {} : { length: clock(length) }),
@@ -225,14 +228,15 @@ async function frameAt(
   return picture;
 }
 
-async function encode(picture: Picture, ffmpeg: Ffmpeg, signal: AbortSignal): Promise<ImageBytes> {
+/** Not held to the time of the call: the frames read by then are shown even when it is up. */
+async function encode(picture: Picture, ffmpeg: Ffmpeg): Promise<ImageBytes> {
   const data = await ffmpeg(
     [
       ["-f", "rawvideo", "-pixel_format", "rgb24"],
       ["-video_size", `${picture.width}x${picture.height}`, "-i", "pipe:0"],
       ["-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "3", "-f", "mjpeg", "pipe:1"],
     ].flat(),
-    { input: picture.rgb, signal },
+    { input: picture.rgb, signal: AbortSignal.timeout(ENCODE_MS) },
   );
   return { mimeType: "image/jpeg", data };
 }
