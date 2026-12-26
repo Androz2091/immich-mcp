@@ -162,7 +162,6 @@ jobs:
           fi
           [ "$(curl -fsS http://127.0.0.1:3000/healthz)" = "ok" ]
           [ "$(docker exec smoke id -un)" = "node" ]
-          docker exec smoke ffmpeg -version | head -1
 
           # A 2025-era initialize over Streamable HTTP, then tools/list.
           H=(-H 'content-type: application/json' -H 'accept: application/json, text/event-stream')
@@ -179,6 +178,14 @@ jobs:
             echo "$TOOLS" | grep -q "\"name\":\"$tool\"" || { echo "::error::tools/list is missing $tool"; exit 1; }
           done
           echo "healthy, running as node, serving every tool"
+
+      # The ffmpeg here is not the one the tests ran with on the runner.
+      - name: Reads videos with the ffmpeg it ships
+        run: |
+          docker run --rm --user root --entrypoint sh -e CI=true -e NODE_ENV=development \
+            -v "$PWD:/repo:ro" smoke:immich-mcp -c '
+              cp -r /repo /tmp/repo && cd /tmp/repo && npm ci --no-fund --no-audit &&
+              npx vitest run src/__tests__/videos.test.ts'
 
       - name: Refuses to start without configuration
         run: |
