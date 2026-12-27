@@ -270,7 +270,7 @@ describe.skipIf(missing && !process.env.CI)("with the real ffmpeg", () => {
   /** Red, then green, then blue, three seconds each, in 320 by 180. */
   function film(name: string, ...options: string[]): Buffer {
     const file = join(dir, name);
-    // The noise makes files of a few megabytes, of which one frame is a small part.
+    // Plain colors take almost no room: with noise, every second of the film weighs the same.
     const colors = ["red", "lime", "blue"].flatMap((color) => [
       ...["-f", "lavfi", "-i"],
       `color=${color}:size=320x180:rate=10:duration=3,noise=alls=40:allf=t`,
@@ -321,24 +321,6 @@ describe.skipIf(missing && !process.env.CI)("with the real ffmpeg", () => {
     const plays = fake.callsTo("GET", `/api/assets/${id(1)}/video/playback`);
     expect(plays.length).toBeGreaterThanOrEqual(9);
     expect(plays.every((play) => play.headers.get("x-api-key") === "k")).toBe(true);
-  });
-
-  it("asks Immich for a piece at a time, however far ffmpeg could read", async () => {
-    // One key frame: the last colors take the whole film, which is several pieces.
-    const long = film("large.mp4", "-c:v", "mpeg4", "-g", "600", "-q:v", "1");
-    expect(long.length).toBeGreaterThan(3 * 1024 * 1024);
-    const { fake, library } = playing(long);
-    const ends = await decode((await library.viewVideo(id(1), { at: "0:08" })).frames.image.data);
-    expect(color(ends, 160, 90)).toBe("blue");
-
-    const ranges = fake.callsTo("GET", `/api/assets/${id(1)}/video/playback`).map((play) =>
-      /^bytes=(\d+)-(\d+)$/
-        .exec(play.headers.get("range") ?? "")
-        ?.slice(1)
-        .map(Number),
-    );
-    expect(ranges.length).toBeGreaterThan(3);
-    for (const range of ranges) expect(range && range[1] - range[0]).toBeLessThan(1024 * 1024);
   });
 
   it("says that a file cut short may be incomplete, and shows what is left of it", async () => {

@@ -177,10 +177,8 @@ the server turns a video into images.
   nine times the same frame looks like a video in which nothing happens.
 - **ffmpeg reads from this server, which reads from Immich.** It has to seek, so a pipe will not
   do, and given Immich's address it would have the API key on its command line. So each call lends
-  it the video at an address on the loopback interface, gone when the call ends.
-- **One megabyte at a time.** ffmpeg asks for everything up to the end of the file, reads a few
-  frames and hangs up. Passed on as it came, that made Immich read far ahead from its disk: 19 MB
-  sent for each frame of a real library, where two or three are used.
+  it the video at an address on the loopback interface, gone when the call ends. Only the parts
+  asked for are read: nine frames of a 4K file of 1 GB take 100 to 200 MB.
 - **ffmpeg gets nothing it could give away.** Videos come from anyone, and it parses them. It runs
   without this server's environment, and takes only the formats a camera or an app writes. A
   playlist is also a format to ffmpeg, and it would fetch the addresses in it.
@@ -196,6 +194,9 @@ the server turns a video into images.
 ### Rejected
 
 - **Frames chosen where the scene changes.** Finding them means decoding the whole video.
+- **Reading the video from Immich one megabyte at a time.** ffmpeg asks for everything up to the end
+  of the file and hangs up early, so about twice what it uses is sent. Asking for less at a time
+  halves that and takes no less time, since most of it goes into decoding.
 - **Listing the tools only where ffmpeg is installed.** The tool list is the same for everyone and
   cached. The error says what to install.
 
