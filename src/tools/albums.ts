@@ -1,6 +1,7 @@
 import type { Album } from "../immich/types.js";
-import { type AlbumPlan, othersIn } from "../library/albums.js";
+import { type AlbumChoice, type AlbumPlan, othersIn } from "../library/albums.js";
 import { idsOf } from "../library/changes.js";
+import { isBlank, plainName } from "../library/text.js";
 import { confirmDestructive, structured, toolError } from "../mcp/tools.js";
 import {
   emptiedAlbumResultSchema,
@@ -29,7 +30,7 @@ const MAX_NAME = 100;
 const NEW_NAME = (description: string) =>
   ({ type: "string", minLength: 1, maxLength: MAX_NAME, description }) as const;
 
-/** The upkeep tools for albums. An album only points at photos, so none can lose one. */
+/** The upkeep tools for albums. An album only points at photos, so the library keeps them all. */
 export const ALBUM_TOOLS: ReadonlyArray<UpkeepTool> = [
   {
     name: "create_album",
@@ -50,9 +51,9 @@ export const ALBUM_TOOLS: ReadonlyArray<UpkeepTool> = [
       additionalProperties: false,
     },
     outputSchema: filledAlbumResultSchema,
-    handler: async ({ name, ids = [] }: { name: string; ids?: string[] }, library) => {
+    handler: async ({ name, ids = [] }: { name: string; ids?: string[] }, library, ctx) => {
       try {
-        return structured(await library.createAlbum(name, ids));
+        return structured(await library.createAlbum(name, ids, ctx.mcpReq.signal));
       } catch (err) {
         return toolError(err);
       }
@@ -84,7 +85,7 @@ export const ALBUM_TOOLS: ReadonlyArray<UpkeepTool> = [
           const gate = confirmDestructive(ctx, key, question, { title });
           if (gate.status === "interrupt") return gate.result;
         }
-        return structured(await library.addToAlbum(plan));
+        return structured(await library.addToAlbum(plan, ctx.mcpReq.signal));
       } catch (err) {
         return toolError(err);
       }
@@ -95,8 +96,9 @@ export const ALBUM_TOOLS: ReadonlyArray<UpkeepTool> = [
     title: "Remove Photos from Album",
     permission: "albumAsset.delete",
     description:
-      "Take photos and videos out of an album. They stay in the library: to delete them, use " +
-      "trash_photos. Pass every id in one call: the user is asked once for the whole batch.",
+      "Take photos and videos out of an album. They stay in the library (to delete them, use " +
+      "trash_photos), but lose the comments and likes they got in a shared album. Pass every id in " +
+      "one call: the user is asked once for the whole batch.",
     annotations: REMOVAL,
     inputSchema: {
       type: "object",
@@ -115,7 +117,7 @@ export const ALBUM_TOOLS: ReadonlyArray<UpkeepTool> = [
           const gate = confirmDestructive(ctx, key, question, { title });
           if (gate.status === "interrupt") return gate.result;
         }
-        return structured(await library.removeFromAlbum(plan));
+        return structured(await library.removeFromAlbum(plan, ctx.mcpReq.signal));
       } catch (err) {
         return toolError(err);
       }
@@ -144,7 +146,7 @@ export const ALBUM_TOOLS: ReadonlyArray<UpkeepTool> = [
           const gate = confirmDestructive(ctx, key, question, { title: "Rename it?" });
           if (gate.status === "interrupt") return gate.result;
         }
-        return structured(await library.renameAlbum(plan));
+        return structured(await library.renameAlbum(plan, ctx.mcpReq.signal));
       } catch (err) {
         return toolError(err);
       }
@@ -152,32 +154,40 @@ export const ALBUM_TOOLS: ReadonlyArray<UpkeepTool> = [
   },
 ];
 
-export const additionQuestion = ({ album, photos, borrowed }: AlbumPlan): string =>
+export const additionQuestion = (plan: AlbumPlan): string =>
   sentences(
-    `Add ${countedAndDated(photos)} to the album ${quoted(album.albumName)}?`,
-    borrowed.length > 0 && `${someoneElses(photos.length, borrowed.length)}.`,
-    seenBy(album),
+    `Add ${countedAndDated(plan.photos)} to ${named(plan)}?`,
+    plan.borrowed > 0 && `${notYours(plan)}.`,
+    seenBy(plan.album),
+    hasMembers(plan.album) &&
+      `Immich will notify ${plan.album.hasSharedLink ? "its members" : "them"}.`,
   );
 
-export const removalQuestion = ({ album, photos, borrowed }: AlbumPlan): string =>
-  sentences(
-    `Take ${countedAndDated(photos)} out of the album ${quoted(album.albumName)}?`,
-    `${photos.length === 1 ? "It stays" : "They stay"} in the library.`,
-    borrowed.length > 0 &&
-      `${someoneElses(photos.length, borrowed.length)}, and you may not be able to put ` +
-        `${borrowed.length === 1 ? "it" : "them"} back.`,
-    seenBy(album),
+export const removalQuestion = (plan: AlbumPlan): string => {
+  const [they, them] = plan.photos.length === 1 ? ["It stays", "it"] : ["They stay", "them"];
+  const lost = `, but any comments and likes on ${them} in this album will be deleted`;
+  return sentences(
+    `Take ${countedAndDated(plan.photos)} out of ${named(plan)}?`,
+    `${they} in the library${hasMembers(plan.album) ? lost : ""}.`,
+    plan.borrowed > 0 &&
+      `${notYours(plan)}, and you may not be able to put ${plan.borrowed === 1 ? "it" : "them"} back.`,
+    seenBy(plan.album),
   );
+};
 
-export const renamingQuestion = ({ album, name }: { album: Album; name: string }): string =>
-  sentences(`Rename the album ${quoted(album.albumName)} to ${quoted(name)}?`, seenBy(album));
+export const renamingQuestion = (plan: AlbumChoice & { name: string }): string =>
+  sentences(`Rename ${named(plan)} to ${quoted(plan.name)}?`, seenBy(plan.album));
 
 const sentences = (...parts: Array<string | false>) => parts.filter(Boolean).join(" ");
 
-const someoneElses = (all: number, borrowed: number) =>
-  all === 1
-    ? "It is someone else's"
-    : `${borrowed} of them ${borrowed === 1 ? "is" : "are"} someone else's`;
+function notYours({ photos, borrowed }: AlbumPlan): string {
+  if (photos.length === 1) return "It is not yours";
+  if (photos.length === borrowed) return "None of them are yours";
+  return `${borrowed} of them ${borrowed === 1 ? "is" : "are"} not yours`;
+}
+
+/** Whether people have the album, not only a link to it. They can comment, and hear of new photos. */
+const hasMembers = (album: Album) => othersIn(album) > 0 || (album.shared && !album.hasSharedLink);
 
 /** Who can see the album besides the user. Nothing for one that is only theirs. */
 function seenBy(album: Album): string | false {
@@ -191,16 +201,23 @@ function seenBy(album: Album): string | false {
   return `${who || "Other people"} can see this album.`;
 }
 
+/** The album by its name, and by what is in it where the name does not tell which one it is. */
+function named({ album, unclear }: AlbumChoice): string {
+  const name = isBlank(album.albumName)
+    ? "the album without a name"
+    : `the album ${quoted(album.albumName)}`;
+  if (!unclear) return name;
+  const days = [album.startDate, album.endDate].map((date) => date?.slice(0, 10));
+  const dates = days[0] && days[1] ? `, ${days[0]} to ${days[1]}` : "";
+  return `${name} (${plural(album.assetCount, "photo")}${dates})`;
+}
+
 /**
  * An album's name, the one text from the library a question holds, since the user must know which
  * album it is about. Whoever shares an album chose its name, so only a short stretch of it is
  * shown, on one line, without what could pass for the end of the quotation.
  */
 function quoted(name: string): string {
-  const plain = name
-    .replace(/["“”„‟″＂]|(?!\u200d)\p{C}/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const letters = [...plain];
-  return `"${letters.length > MAX_NAME ? `${letters.slice(0, MAX_NAME).join("")}…` : plain}"`;
+  const letters = [...plainName(name).replace(/["“”„‟″＂❝❞״]/g, "'")];
+  return `"${letters.slice(0, MAX_NAME).join("")}${letters.length > MAX_NAME ? "…" : ""}"`;
 }

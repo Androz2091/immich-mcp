@@ -643,28 +643,40 @@ the batch, what was left out is reported) holds for them.
   else sees it until the user shares it. Nor does filling or renaming one that only the user has. When
   other people have the album, or it has a link, the question says how many can see it. Taking photos
   out always asks, once.
+- **The question says what the album does not show.** Immich tells the other members of an album
+  about new photos. When a photo leaves an album, Immich deletes the comments and likes it got there,
+  and putting it back does not bring them back. How many there are takes a permission of its own to
+  know, so it says "any", and only where the album has other members: elsewhere Immich hides them.
 - **The question names the album.** The user cannot answer without it, so it is the one text from the
   library in a question. Whoever shares an album chose its name, so it is quoted on one line, cut at
-  100 characters, and stripped of quotation marks and invisible characters. A name given here is no
-  longer than that, so the user sees all of it.
+  100 characters, without what cannot be seen or could pass for the end of the quotation. A name given
+  here is cleaned the same way and is no longer than that, so the user sees what is sent. Where two
+  albums share a name, or one has none, the question adds how many photos it holds and from when.
 - **The album is named in full, or by id.** The searches accept part of a name, since a wrong guess
   only finds other photos. A change to an album nobody meant is worse, so there a near name fails with
-  the close matches.
+  the close matches. Case and accents still make no difference, but only the accents of Latin, Greek
+  and Cyrillic letters: elsewhere, dropping such a sign makes another word.
 - **No two albums with one name.** Immich allows it, but every tool here takes albums by name. It also
-  makes `create_album` safe to call again when Immich's answer is lost: the second call says that the
-  album is there, with how many photos.
+  makes `create_album` safe to call again when Immich's answer is lost. Changes to the albums wait for
+  each other, and the name is checked again right before the album is made or renamed, so two calls at
+  once cannot both take it.
 - **An album is made with its photos in one request,** not empty and then filled, so a lost answer
   never leaves half of it and one permission is enough. Immich drops the photos it refuses there
   without a word; when it counts fewer than it was sent, they are looked up and reported.
+- **No change for a call that was given up on.** The signal is checked right before the change is
+  sent, since nobody would learn that it was made.
 - **Changes start from a fresh list of albums.** The list the searches use may be five minutes old, and
   is dropped after a change, so that a new album can be used as a filter at once.
-- **Other people's photos can go in an album,** as in Immich, when they are in one the user can open.
-  The search finds those only when confined to albums, hence a second lookup. The question says how
-  many are someone else's, and at removal that the user may not be able to put them back.
-- **Not photos in the trash.** Immich takes them and shows them only once they are restored, so the
-  count would seem wrong. They come back under `skipped`.
-- **What it cannot tell: an album the user may only look at.** A key does not say whose it is, so
-  their role is not known. Immich refuses the change, after the question.
+- **Other people's photos can go in an album,** as in Immich, when they are a partner's or in an album
+  the user has. The search finds the latter only when confined to albums, hence a second lookup. The
+  question says how many are not the user's, and at removal that they may not be able to put them back.
+  A key does not say whose it is, but Immich lists the owner of an album first, and can list only the
+  albums the user owns.
+- **Not photos in the trash.** The album does not show them. Added there, they would appear only once
+  restored, and the count would seem wrong. Taken out, they would not be back in it once restored. They
+  come back under `skipped`.
+- **What it does not tell beforehand: an album the user may only look at.** Immich refuses the change,
+  after the question.
 
 ### Rejected
 

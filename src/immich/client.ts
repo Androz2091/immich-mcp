@@ -95,6 +95,11 @@ export class ImmichClient {
     return this.json("GET", "/albums");
   }
 
+  /** Only those the user made, not those others share. */
+  listOwnAlbums(): Promise<Album[]> {
+    return this.json("GET", "/albums?isOwned=true");
+  }
+
   /** Named people whose name matches; Immich matches accent- and case-insensitively. */
   searchPeople(name: string): Promise<PersonRef[]> {
     return this.json("GET", `/search/person?name=${encodeURIComponent(name)}&withHidden=false`);

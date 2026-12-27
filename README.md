@@ -36,7 +36,7 @@ adds the permissions they want to their key in Immich and sees the tools within 
 | `remove_photos_from_album` | takes them out; the library keeps them | `albumAsset.delete` | always |
 | `rename_album` | gives an album another name | `album.update` | when others see the album |
 
-One call takes up to 500 photos and asks once for all of them. Nothing is ever deleted for good:
+One call takes up to 500 photos and asks once for all of them. No photo is ever deleted for good:
 Immich empties its own trash, after 30 days by default. Read [what these tools risk](#upkeep-tools)
 before turning them on.
 
@@ -229,7 +229,9 @@ delete things. What stands against that:
 - **Photos only go to the trash,** and can be restored until Immich empties it. If the trash is off,
   or keeps photos for 0 days, `trash_photos` refuses.
 - **Albums can be filled, emptied and renamed, not deleted or shared.** An album only points at
-  photos, so none is lost. But adding to a shared album shows the photos to everyone who has it.
+  photos, so none is lost. But adding to a shared album shows the photos to everyone who has it, and
+  Immich notifies them. Taking photos out of one deletes the comments and likes they got there, for
+  good. The question says so.
 - **The key itself could do more.** Immich has no permission for the trash alone: `asset.delete`
   also allows deleting for good. This server never makes that call, but anyone who gets the key can.
   Without sign-in, whoever reaches the port can use these tools with your key.

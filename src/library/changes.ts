@@ -28,11 +28,12 @@ export interface Changed {
 }
 
 export const NOT_FOUND = "Not found: no such photo, or not one this key can see.";
+export const IN_TRASH = "In the trash: restore it first.";
 
 export const skip = (reason: string, ids: string[]): Skipped[] =>
   ids.length > 0 ? [{ reason, ids }] : [];
 
-export const idsOf = (photos: Asset[]) => photos.map((photo) => photo.id);
+export const idsOf = (items: Array<{ id: string }>) => items.map(({ id }) => id);
 
 export function split<T>(items: T[], test: (item: T) => boolean): [T[], T[]] {
   return [items.filter(test), items.filter((item) => !test(item))];
@@ -72,12 +73,14 @@ export async function findPhotos(
   };
 }
 
+const SAME_CALL_AGAIN = "make the same call again to find out, nothing is done twice";
+
 /** No answer to a change is not a refusal: Immich may have made it, or still be making it. */
-export const outcomeUnknown = (failure: ImmichMcpError) =>
+export const outcomeUnknown = (failure: ImmichMcpError, next = SAME_CALL_AGAIN) =>
   failure.retryable
     ? new ImmichMcpError(
         failure.code,
-        `${failure.message} The change may have gone through all the same: make the same call again to find out, nothing is done twice.`,
+        `${failure.message} The change may have gone through all the same: ${next}.`,
         true,
       )
     : failure;

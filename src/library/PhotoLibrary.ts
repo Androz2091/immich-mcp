@@ -18,6 +18,8 @@ import type {
 } from "../immich/types.js";
 import { type Ffmpeg, runFfmpeg } from "../video/ffmpeg.js";
 import {
+  type AlbumChoice,
+  type AlbumPhotos,
   type AlbumPlan,
   addToAlbum,
   albumToChange,
@@ -27,6 +29,7 @@ import {
   planRemoval,
   removeFromAlbum,
   renameAlbum,
+  userOf,
 } from "./albums.js";
 import type { Skipped } from "./changes.js";
 import { takenRange, wallClock } from "./dates.js";
@@ -1216,35 +1219,42 @@ export class PhotoLibrary {
     return this.load(this.albums, () => this.client.listAlbums());
   }
 
-  /** Makes a change to the albums, after which the list is loaded anew, however it ended. */
-  private async changeAlbums<T>(change: () => Promise<T>): Promise<T> {
-    try {
-      return await change();
-    } finally {
+  /** The change to the albums that is under way, for the next one to wait for. */
+  private albumChange: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Makes a change to the albums once those before it are done, so that no two of them can take the
+   * same name. The list is loaded anew afterwards, however it ended.
+   */
+  private changeAlbums<T>(change: () => Promise<T>): Promise<T> {
+    const made = this.albumChange.then(change).finally(() => {
       // `expires` keeps out a list that was asked for before the change and arrives after it.
       const expires = Date.now() + this.cacheTtlMs;
       Object.assign(this.albums, { list: undefined, loading: undefined, expires });
-    }
+    });
+    this.albumChange = made.catch(() => undefined);
+    return made;
   }
 
   private albumLink({ id, albumName }: Album) {
     return { id, name: albumName, url: `${this.options.publicUrl}/albums/${id}` };
   }
 
-  async createAlbum(name: string, ids: string[]) {
+  /** `signal`, here and below: a change is not made for a caller who gave up on it meanwhile. */
+  async createAlbum(name: string, ids: string[], signal?: AbortSignal) {
     const albums = await this.albumsNow();
-    const free = freeName(albums, name);
+    freeName(albums, name);
     const wanted =
-      ids.length > 0
-        ? await planAddition(this.client, albums, ids)
-        : { photos: [], borrowed: [], skipped: [] };
+      ids.length > 0 ? await planAddition(this.client, albums, ids) : { photos: [], skipped: [] };
     if (ids.length > 0 && wanted.photos.length === 0) {
       const why = [...new Set(wanted.skipped.map(({ reason }) => reason))].join(" ");
       throw new NotFoundError(`No album was made, as none of these photos can go in it. ${why}`);
     }
-    const { album, changed, skipped } = await this.changeAlbums(() =>
-      createAlbum(this.client, free, wanted),
-    );
+    const { album, changed, skipped } = await this.changeAlbums(async () => {
+      // Another call may have taken the name while the photos were looked up.
+      const free = freeName(await this.albumsNow(), name);
+      return createAlbum(this.client, free, wanted, signal);
+    });
     return {
       album: this.albumLink(album),
       added: changed,
@@ -1252,15 +1262,30 @@ export class PhotoLibrary {
     };
   }
 
-  /** What putting these photos in an album would do. Changes nothing. */
-  async planAddToAlbum(ref: string, ids: string[]): Promise<AlbumPlan> {
+  /** What a change to the photos of an album would do. Changes nothing. */
+  private async planPhotos(
+    ref: string,
+    find: (album: Album, albums: Album[]) => Promise<AlbumPhotos>,
+  ): Promise<AlbumPlan> {
     const albums = await this.albumsNow();
-    const album = albumToChange(albums, ref);
-    return { album, ...(await planAddition(this.client, albums, ids, album)) };
+    const choice = albumToChange(albums, ref);
+    const [found, user] = await Promise.all([
+      find(choice.album, albums),
+      userOf(this.client, albums, choice.album),
+    ]);
+    const borrowed = user ? found.photos.filter(({ ownerId }) => ownerId !== user).length : 0;
+    return { ...choice, ...found, borrowed };
   }
 
-  async addToAlbum(plan: AlbumPlan) {
-    const { changed, skipped } = await this.changeAlbums(() => addToAlbum(this.client, plan));
+  /** What putting these photos in an album would do. Changes nothing. */
+  planAddToAlbum(ref: string, ids: string[]): Promise<AlbumPlan> {
+    return this.planPhotos(ref, (album, albums) => planAddition(this.client, albums, ids, album));
+  }
+
+  async addToAlbum(plan: AlbumPlan, signal?: AbortSignal) {
+    const { changed, skipped } = await this.changeAlbums(() =>
+      addToAlbum(this.client, plan, signal),
+    );
     return {
       album: this.albumLink(plan.album),
       added: changed,
@@ -1269,13 +1294,14 @@ export class PhotoLibrary {
   }
 
   /** What taking these photos out of an album would do. Changes nothing. */
-  async planRemoveFromAlbum(ref: string, ids: string[]): Promise<AlbumPlan> {
-    const album = albumToChange(await this.albumsNow(), ref);
-    return { album, ...(await planRemoval(this.client, album, ids)) };
+  planRemoveFromAlbum(ref: string, ids: string[]): Promise<AlbumPlan> {
+    return this.planPhotos(ref, (album) => planRemoval(this.client, album, ids));
   }
 
-  async removeFromAlbum(plan: AlbumPlan) {
-    const { changed, skipped } = await this.changeAlbums(() => removeFromAlbum(this.client, plan));
+  async removeFromAlbum(plan: AlbumPlan, signal?: AbortSignal) {
+    const { changed, skipped } = await this.changeAlbums(() =>
+      removeFromAlbum(this.client, plan, signal),
+    );
     return {
       album: this.albumLink(plan.album),
       removed: changed,
@@ -1284,16 +1310,18 @@ export class PhotoLibrary {
   }
 
   /** The album and the name it would get. Changes nothing. */
-  async planRenameAlbum(ref: string, name: string): Promise<{ album: Album; name: string }> {
+  async planRenameAlbum(ref: string, name: string): Promise<AlbumChoice & { name: string }> {
     const albums = await this.albumsNow();
-    const album = albumToChange(albums, ref);
-    const others = albums.filter((other) => other.id !== album.id);
-    return { album, name: freeName(others, name) };
+    const choice = albumToChange(albums, ref, name);
+    return { ...choice, name: freeName(albums, name, choice.album) };
   }
 
-  async renameAlbum({ album, name }: { album: Album; name: string }) {
+  async renameAlbum({ album, name }: { album: Album; name: string }, signal?: AbortSignal) {
     if (name !== album.albumName) {
-      await this.changeAlbums(() => renameAlbum(this.client, album, name));
+      await this.changeAlbums(async () => {
+        freeName(await this.albumsNow(), name, album);
+        await renameAlbum(this.client, album, name, signal);
+      });
     }
     return {
       album: this.albumLink({ ...album, albumName: name }),

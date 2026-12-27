@@ -17,14 +17,24 @@ const NO: Answer = { action: "decline" };
 const TRIP = "Beach Trip 2024";
 const link = (id: string, name: string) => ({ id, name, url: `${BASE}/albums/${id}` });
 
-/** Puts an album in Immich, with these photos in it, for so many people. */
-function addAlbum(fake: FakeImmich, albumName: string, ids: string[] = [], people = 1): Album {
+/** Who has an album, its owner first. The user is "u1". */
+const people = (...ids: string[]): Album["albumUsers"] =>
+  ids.map((id, i) => ({ role: i === 0 ? "owner" : "editor", user: { id } }));
+const FAMILY = people("u1", "u4", "u5");
+
+/** Puts an album in Immich, with these photos in it. */
+function addAlbum(
+  fake: FakeImmich,
+  albumName: string,
+  ids: string[] = [],
+  albumUsers = people("u1"),
+): Album {
   const album: Album = {
     id: `77777777-7777-4777-8777-${String(fake.albums.length).padStart(12, "0")}`,
     albumName,
     assetCount: ids.length,
-    shared: people > 1,
-    albumUsers: Array.from({ length: people }, (_, i) => ({ role: i === 0 ? "owner" : "editor" })),
+    shared: (albumUsers?.length ?? 0) > 1,
+    albumUsers,
     hasSharedLink: false,
   };
   fake.albums.push(album);
@@ -69,11 +79,12 @@ describe.each<Era>(["legacy", "modern"])("albums (%s era)", (era) => {
   it("asks once before adding to an album other people see", async () => {
     const { client, fake, asked } = await connect(era);
     const ids = addPhotos(fake, 195);
-    const album = addAlbum(fake, "Family", [], 3);
+    const album = addAlbum(fake, "Family", [], FAMILY);
     const { data } = await call(client, "add_photos_to_album", { album: "family", ids });
     expect(data).toEqual({ album: link(album.id, "Family"), added: 195 });
     expect(asked.map(({ message }) => message)).toEqual([
-      'Add 195 photos (taken 2024-06-15) to the album "Family"? 2 other people can see this album.',
+      'Add 195 photos (taken 2024-06-15) to the album "Family"? 2 other people can see this album. ' +
+        "Immich will notify them.",
     ]);
     expect(asked[0].requestedSchema.properties).toEqual({
       confirm: { type: "boolean", title: "Add them?" },
@@ -104,7 +115,7 @@ describe.each<Era>(["legacy", "modern"])("albums (%s era)", (era) => {
     ]);
     expect(asked).toHaveLength(0);
 
-    addAlbum(fake, "Family", [], 2);
+    addAlbum(fake, "Family", [], people("u1", "u4"));
     await call(client, "rename_album", { album: "Family", name: "Us" });
     expect(asked.map(({ message }) => message)).toEqual([
       'Rename the album "Family" to "Us"? 1 other person can see this album.',
@@ -114,7 +125,7 @@ describe.each<Era>(["legacy", "modern"])("albums (%s era)", (era) => {
   it("changes nothing when the user says no", async () => {
     const { client, fake } = await connect(era, { answer: NO });
     const ids = addPhotos(fake, 2);
-    addAlbum(fake, "Family", [ids[0]], 2);
+    addAlbum(fake, "Family", [ids[0]], FAMILY);
     for (const [name, args] of [
       ["add_photos_to_album", { album: "Family", ids: [ids[1]] }],
       ["remove_photos_from_album", { album: "Family", ids: [ids[0]] }],
@@ -129,13 +140,13 @@ describe.each<Era>(["legacy", "modern"])("albums (%s era)", (era) => {
   it("asks again when someone joined the album, or a photo left it, meanwhile", async () => {
     const { client, fake, asked } = await connect(era, {
       answer: (_immich, nth) => {
-        if (nth === 1) family.albumUsers?.push({ role: "viewer" });
+        if (nth === 1) family.albumUsers?.push({ role: "viewer", user: { id: "u5" } });
         if (nth === 3) fake.inAlbum.get(family.id)?.delete(ids[0]);
         return nth % 2 === 1 ? YES : NO;
       },
     });
     const ids = addPhotos(fake, 4);
-    const family = addAlbum(fake, "Family", ids.slice(0, 2), 2);
+    const family = addAlbum(fake, "Family", ids.slice(0, 2), people("u1", "u4"));
     await call(client, "add_photos_to_album", { album: "Family", ids: ids.slice(2) });
     await call(client, "remove_photos_from_album", { album: "Family", ids: ids.slice(0, 2) });
     expect(asked.map(({ message }) => message.match(/^\w+ \d+ photos?|\d+ other \w+/g))).toEqual([
@@ -150,7 +161,7 @@ describe.each<Era>(["legacy", "modern"])("albums (%s era)", (era) => {
   it("without questions, still fills and names what only the user sees", async () => {
     const { client, fake } = await connect(era, { elicits: false });
     const ids = addPhotos(fake, 2);
-    addAlbum(fake, "Family", [ids[0]], 2);
+    addAlbum(fake, "Family", [ids[0]], FAMILY);
     expect((await call(client, "create_album", { name: "Mine", ids })).data.added).toBe(2);
     expect((await call(client, "add_photos_to_album", { album: TRIP, ids })).data.added).toBe(2);
     expect((await call(client, "rename_album", { album: TRIP, name: "Trip" })).isError).toBe(false);
@@ -229,9 +240,55 @@ describe("which album", () => {
     expect(data).toMatchObject({ album: { name: "Noël" }, previousName: "Noel" });
   });
 
+  it("is not one whose name only looks close in another script", async () => {
+    const { client, fake } = await connect("modern");
+    const ids = addPhotos(fake, 1);
+    addAlbum(fake, "ビル");
+    addAlbum(fake, "");
+    for (const album of ["ビール", "ピル", "^"]) {
+      const { error } = await call(client, "add_photos_to_album", { album, ids });
+      expect(error?.error, album).toBe("NOT_FOUND");
+    }
+    expect(changes(fake)).toEqual([]);
+  });
+
+  it("gets a name without what cannot be seen in it", async () => {
+    const { client, fake } = await connect("modern");
+    addAlbum(fake, "Family");
+    for (const name of ["Family\u200b", "\u200b\u2060", "\u200d", "\u3164"]) {
+      const { error } = await call(client, "create_album", { name });
+      expect(error?.error, escape(name)).toBe("INVALID_INPUT");
+    }
+    const scotland = "Scotland 🏴󠁧󠁢󠁳󠁣󠁴󠁿 👨‍👩‍👧";
+    await call(client, "create_album", { name: `\u202e${scotland}\n\u200b2026` });
+    expect(changes(fake).map(([, , body]) => body)).toEqual([
+      { albumName: `${scotland} 2026`, assetIds: [] },
+    ]);
+  });
+
+  it("is told by what is in it when its name does not say", async () => {
+    const { client, fake, asked } = await connect("modern");
+    const ids = addPhotos(fake, 2);
+    const twins = [addAlbum(fake, "Noël", ids), addAlbum(fake, "noel", [...ids, IDS.beach])];
+    Object.assign(twins[1], {
+      startDate: "2023-12-24T00:00:00.000Z",
+      endDate: "2023-12-25T00:00Z",
+    });
+    const unnamed = [" ", "\u3164"].map((name) => addAlbum(fake, name, ids));
+    for (const album of [...twins, ...unnamed]) {
+      await call(client, "remove_photos_from_album", { album: album.id, ids });
+    }
+    expect(asked.map(({ message }) => message.match(/out of (.*)\?/)[1])).toEqual([
+      'the album "Noël" (2 photos)',
+      'the album "noel" (3 photos, 2023-12-24 to 2023-12-25)',
+      "the album without a name (2 photos)",
+      "the album without a name (2 photos)",
+    ]);
+  });
+
   it("asks and sends nothing when the album has the name already", async () => {
     const { client, fake, asked } = await connect("modern");
-    addAlbum(fake, "Family", [], 2);
+    addAlbum(fake, "Family", [], FAMILY);
     const { data } = await call(client, "rename_album", { album: "Family", name: "Family" });
     expect(data).toMatchObject({ album: { name: "Family" }, previousName: "Family" });
     expect(asked).toHaveLength(0);
@@ -305,7 +362,7 @@ describe("which photos", () => {
   it("asks and sends nothing when none is left", async () => {
     const { client, fake, asked } = await connect("modern");
     const [inside, outside] = addPhotos(fake, 2);
-    addAlbum(fake, "Family", [inside], 2);
+    addAlbum(fake, "Family", [inside], FAMILY);
     const added = await call(client, "add_photos_to_album", { album: "Family", ids: [inside] });
     expect(added.data).toMatchObject({ added: 0, skipped: [{ ids: [inside] }] });
     const removed = await call(client, "remove_photos_from_album", {
@@ -333,31 +390,61 @@ describe("which photos", () => {
     expect(changes(fake)).toEqual([]);
   });
 
-  it("may be someone else's, seen through an album they share, and the question says so", async () => {
+  it("may be someone else's, and the question says how many are", async () => {
     const { client, fake, asked } = await connect("modern");
+    const [mine] = addPhotos(fake, 1);
+    // A partner's photos are among those a search finds. Others are only seen through an album.
+    const partners = addPhotos(fake, 2, { ownerId: "u2" });
     const theirs = addPhotos(fake, 2, { ownerId: "u3" });
     const [secret] = addPhotos(fake, 1, { ownerId: "u3" });
-    const [mine] = addPhotos(fake, 1);
-    addAlbum(fake, "From Ada", theirs, 2);
-    addAlbum(fake, "Friends", [], 4);
-    const { data } = await call(client, "add_photos_to_album", {
-      album: "Friends",
-      ids: [mine, ...theirs, secret],
-    });
+    addAlbum(fake, "From Ada", [theirs[0]], people("u3", "u1"));
+    // The one who took this left the album since: only the user has it now.
+    addAlbum(fake, "Old Trip", [theirs[1]]);
+    addAlbum(fake, "Friends", [], people("u1", "u4", "u5", "u6"));
+    const ids = [mine, ...partners, ...theirs, secret];
+    const { data } = await call(client, "add_photos_to_album", { album: "Friends", ids });
     expect(data).toMatchObject({
-      added: 3,
+      added: 5,
       skipped: [{ reason: expect.stringContaining("Not found"), ids: [secret] }],
     });
-    expect(asked[0].message).toBe(
-      'Add 3 photos (taken 2024-06-15) to the album "Friends"? 2 of them are someone else\'s. ' +
-        "3 other people can see this album.",
-    );
-    await call(client, "remove_photos_from_album", { album: "Friends", ids: [theirs[0], mine] });
-    expect(asked[1].message).toBe(
-      'Take 2 photos (taken 2024-06-15) out of the album "Friends"? They stay in the library. ' +
-        "1 of them is someone else's, and you may not be able to put it back. " +
-        "3 other people can see this album.",
-    );
+    await call(client, "remove_photos_from_album", { album: "Friends", ids: [mine, theirs[0]] });
+    await call(client, "remove_photos_from_album", { album: "Friends", ids: partners });
+    const about = (n: number) => asked[n].message.match(/[^.?]*\byours?\b[^.]*\./)?.[0].trim();
+    expect([0, 1, 2].map(about)).toEqual([
+      "4 of them are not yours.",
+      "1 of them is not yours, and you may not be able to put it back.",
+      "None of them are yours, and you may not be able to put them back.",
+    ]);
+  });
+
+  it.each([
+    ["some albums are the user's", people("u1", "u4"), people("u3", "u1", "u4")],
+    ["none is", people("u3", "u1", "u4"), people("u4", "u1", "u3")],
+  ])("are told from the user's own when every album is shared and %s", async (_label, a, b) => {
+    const { client, fake, asked } = await connect("modern");
+    fake.albums.length = 0;
+    addAlbum(fake, "Friends", [], a);
+    addAlbum(fake, "Family", [], b);
+    const ids = [...addPhotos(fake, 1), ...addPhotos(fake, 2, { ownerId: "u2" })];
+    for (const album of ["Friends", "Family"]) {
+      await call(client, "add_photos_to_album", { album, ids });
+      expect(asked.at(-1).message, album).toContain("2 of them are not yours.");
+    }
+  });
+
+  it("does not take out what is in the trash, which the album does not show", async () => {
+    const { client, fake, asked } = await connect("modern");
+    const [shown] = addPhotos(fake, 1);
+    const trashed = addPhotos(fake, 2, { isTrashed: true });
+    addAlbum(fake, "Mixed", [shown, ...trashed]);
+    const args = { album: "Mixed", ids: [shown, ...trashed] };
+    const { data } = await call(client, "remove_photos_from_album", args);
+    expect(data).toMatchObject({
+      removed: 1,
+      skipped: [{ reason: "In the trash: restore it first.", ids: trashed }],
+    });
+    expect(asked[0].message).toMatch(/^Take 1 photo .* It stays in the library\.$/);
+    expect(changes(fake)[0][2]).toEqual({ ids: [shown] });
   });
 
   it("names those Immich leaves out, one by one or without a word", async () => {
@@ -373,6 +460,24 @@ describe("which photos", () => {
     expect(made.data).toMatchObject({ added: 1, skipped: refused });
   });
 
+  it("says how many Immich left out when it cannot be looked up which", async () => {
+    const { client, fake } = await connect("modern");
+    const ids = [
+      ...addPhotos(fake, 2),
+      ...addPhotos(fake, 1, { ownerId: "u2", visibility: "archive" }),
+    ];
+    fake.respond("POST", "/api/albums", (init) => {
+      fake.respond("POST", "/api/search/metadata", () => new Response("", { status: 503 }));
+      const { albumName, assetIds } = JSON.parse(String(init?.body));
+      return Response.json({ ...addAlbum(fake, albumName, assetIds.slice(0, 2)) }, { status: 201 });
+    });
+    const { data } = await call(client, "create_album", { name: "New", ids });
+    expect(data).toMatchObject({
+      added: 2,
+      skipped: [{ reason: expect.stringContaining("Immich left out 1"), ids: [] }],
+    });
+  });
+
   it("looks up a large batch in requests Immich can take", async () => {
     const { client, fake, asked } = await connect("modern");
     const ids = addPhotos(fake, MAX_UPKEEP_PHOTOS);
@@ -386,6 +491,69 @@ describe("which photos", () => {
       expect(filter.visibility).toEqual({ in: ["timeline", "archive"] });
     }
     expect(lookups.filter(({ filter }) => filter.albumIds?.any[0] === IDS.trip)).toHaveLength(5);
+  });
+});
+
+describe.each<Era>(["legacy", "modern"])("several calls (%s era)", (era) => {
+  it.each([
+    ["create_album", { name: "Winter" }],
+    ["add_photos_to_album", { album: TRIP }],
+    ["rename_album", { album: TRIP, name: "Winter" }],
+  ])("%s changes nothing once the caller gave up", async (name, args) => {
+    const { client, fake } = await connect(era);
+    const ids = name === "rename_album" ? {} : { ids: addPhotos(fake, 2) };
+    const stop = new AbortController();
+    let lists = 0;
+    // The user presses stop while the server is still looking things up.
+    fake.respond("GET", "/api/albums", async () => {
+      if (++lists === 1) stop.abort("stop");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return Response.json(fake.albums);
+    });
+    const given = client.callTool(
+      { name, arguments: { ...args, ...ids } },
+      { signal: stop.signal },
+    );
+    await expect(given).rejects.toThrow();
+    // Another change waits for that one, so once it is made there is nothing left to come.
+    await call(client, "create_album", { name: "Next" });
+    expect(changes(fake).map(([, , body]) => (body as any).albumName)).toEqual(["Next"]);
+  });
+
+  it("two at once do not both take a name", async () => {
+    const { client, fake } = await connect(era);
+    const [a, b] = addPhotos(fake, 2);
+    const calls = await Promise.all([
+      call(client, "create_album", { name: "Winter", ids: [a] }),
+      call(client, "create_album", { name: "winter", ids: [b] }),
+      call(client, "rename_album", { album: TRIP, name: "Wintér" }),
+    ]);
+    expect(calls.filter(({ isError }) => !isError)).toHaveLength(1);
+    for (const { error } of calls.filter(({ isError }) => isError)) {
+      expect(error.message).toContain("There already is an album named");
+    }
+    expect(changes(fake)).toHaveLength(1);
+  });
+
+  it("a rename that comes second does not take the name either", async () => {
+    const { client, fake } = await connect(era);
+    const [created, renamed] = await Promise.all([
+      call(client, "create_album", { name: "Winter" }),
+      call(client, "rename_album", { album: TRIP, name: "winter" }),
+    ]);
+    expect(created.isError).toBe(false);
+    expect(renamed.error.message).toContain('There already is an album named "Winter"');
+    expect(changes(fake)).toHaveLength(1);
+  });
+
+  it("one that fails does not hold up the next", async () => {
+    const { client, fake } = await connect(era);
+    fake.respond("POST", "/api/albums", () => new Response("", { status: 500 }));
+    const [failed, renamed] = await Promise.all([
+      call(client, "create_album", { name: "Winter" }),
+      call(client, "rename_album", { album: TRIP, name: "Trip" }),
+    ]);
+    expect([failed.isError, renamed.isError]).toEqual([true, false]);
   });
 });
 
@@ -409,7 +577,7 @@ describe("when Immich does not do it", () => {
   it("says so of an album the user may only look at", async () => {
     const { client, fake } = await connect("modern");
     const [id] = addPhotos(fake, 1);
-    const album = addAlbum(fake, "Look", [], 2);
+    const album = addAlbum(fake, "Look", [], people("u3", "u1"));
     fake.respond("PUT", `/api/albums/${album.id}/assets`, () =>
       Response.json({ message: "Not found or no albumAsset.create access" }, { status: 400 }),
     );
@@ -427,12 +595,31 @@ describe("when Immich does not do it", () => {
     });
     const lost = await call(client, "create_album", { name: "Winter", ids });
     expect(lost.error).toMatchObject({ error: "UPSTREAM_ERROR", retryable: true });
-    expect(lost.error.message).toContain("may have gone through all the same");
+    expect(lost.error.message).toContain(
+      "may have gone through all the same: call list_albums to find out before trying again.",
+    );
     const again = await call(client, "create_album", { name: "Winter", ids });
     expect(again.error.message).toContain(
       'There already is an album named "Winter", with 2 photos.',
     );
     expect(fake.albums.filter((album) => album.albumName === "Winter")).toHaveLength(1);
+  });
+
+  it("a rename whose answer was lost says so the next time, and points at no other album", async () => {
+    const { client, fake } = await connect("modern");
+    const family = addAlbum(fake, "Family");
+    addAlbum(fake, "Family 2023");
+    fake.respond("PATCH", `/api/albums/${family.id}`, () => {
+      family.albumName = "Cousins";
+      return new Response("", { status: 504 });
+    });
+    const lost = await call(client, "rename_album", { album: "Family", name: "Cousins" });
+    expect(lost.error.message).toContain("call list_albums to find out before trying again.");
+    const again = await call(client, "rename_album", { album: "Family", name: "Cousins" });
+    expect(again.error.message).toBe(
+      'No album is named exactly "Family". One is named "Cousins": it may have been renamed already.',
+    );
+    expect(changes(fake)).toHaveLength(1);
   });
 
   it("an addition whose answer was lost says where the photos are the next time", async () => {
@@ -444,6 +631,7 @@ describe("when Immich does not do it", () => {
     });
     const lost = await call(client, "add_photos_to_album", { album: TRIP, ids });
     expect(lost.error).toMatchObject({ error: "UPSTREAM_ERROR", retryable: true });
+    expect(lost.error.message).toContain("make the same call again to find out");
     const again = await call(client, "add_photos_to_album", { album: TRIP, ids });
     expect(again.data).toMatchObject({
       added: 0,
@@ -458,50 +646,70 @@ describe("the questions", () => {
     albumName: "Family",
     assetCount: 2,
     shared: true,
-    albumUsers: [{ role: "owner" }, { role: "editor" }, { role: "viewer" }],
+    albumUsers: FAMILY,
     hasSharedLink: false,
     ...overrides,
   });
   const photo = asset({ id: IDS.beach, localDateTime: "2026-12-25T10:00:00.000Z" });
-  const plan = (of: Album) => ({ album: of, photos: [photo], borrowed: [], skipped: [] });
-  const alone = [{ role: "owner" }];
+  const plan = (of: Album) => ({
+    album: of,
+    unclear: false,
+    photos: [photo],
+    borrowed: 0,
+    skipped: [],
+  });
+  const LOST = ", but any comments and likes on it in this album will be deleted";
+  const TOLD = " Immich will notify them.";
 
-  it.each<[string, Partial<Album>, string]>([
-    ["two people", {}, "2 other people can see this album."],
+  it.each<[string, Partial<Album>, string, string, string]>([
+    ["two people", {}, "2 other people can see this album.", LOST, TOLD],
     [
       "one person",
-      { albumUsers: [{ role: "owner" }, { role: "viewer" }] },
+      { albumUsers: people("u1", "u4") },
       "1 other person can see this album.",
+      LOST,
+      TOLD,
     ],
+    // Nobody else has it, so there is nobody to comment or to tell.
     [
       "a link",
-      { albumUsers: alone, hasSharedLink: true },
+      { albumUsers: people("u1"), hasSharedLink: true },
       "Anyone with its link can see this album.",
+      "",
+      "",
     ],
     [
       "people and a link",
       { hasSharedLink: true },
       "2 other people and anyone with its link can see this album.",
+      LOST,
+      " Immich will notify its members.",
     ],
-    ["it is not known who", { albumUsers: undefined }, "Other people can see this album."],
-  ])("say who can see the album: %s", (_label, overrides, seen) => {
+    [
+      "it is not known who",
+      { albumUsers: undefined },
+      "Other people can see this album.",
+      LOST,
+      TOLD,
+    ],
+  ])("say who sees the album and what they lose: %s", (_label, overrides, seen, lost, told) => {
     const about = album(overrides);
     expect(additionQuestion(plan(about))).toBe(
-      `Add 1 photo (taken 2026-12-25 10:00) to the album "Family"? ${seen}`,
+      `Add 1 photo (taken 2026-12-25 10:00) to the album "Family"? ${seen}${told}`,
     );
     expect(removalQuestion(plan(about))).toBe(
-      `Take 1 photo (taken 2026-12-25 10:00) out of the album "Family"? It stays in the library. ${seen}`,
+      `Take 1 photo (taken 2026-12-25 10:00) out of the album "Family"? It stays in the library${lost}. ${seen}`,
     );
-    expect(renamingQuestion({ album: about, name: "Us" })).toBe(
+    expect(renamingQuestion({ ...plan(about), name: "Us" })).toBe(
       `Rename the album "Family" to "Us"? ${seen}`,
     );
   });
 
-  it("say it when the one photo is someone else's", () => {
-    const theirs = { ...plan(album({ shared: false })), borrowed: [IDS.beach] };
-    expect(additionQuestion(theirs)).toMatch(/\? It is someone else's\.$/);
+  it("say it when the one photo is not the user's", () => {
+    const theirs = { ...plan(album({ shared: false, albumUsers: people("u1") })), borrowed: 1 };
+    expect(additionQuestion(theirs)).toMatch(/\? It is not yours\.$/);
     expect(removalQuestion(theirs)).toMatch(
-      /It stays in the library\. It is someone else's, and you may not be able to put it back\.$/,
+      /It stays in the library\. It is not yours, and you may not be able to put it back\.$/,
     );
   });
 
@@ -512,16 +720,16 @@ describe("the questions", () => {
       originalFileName: text,
       exifInfo: { description: text, city: text },
     });
-    const named = album({ description: text });
-    expect(additionQuestion({ ...plan(named), photos: [written] })).toBe(
+    const described = album({ description: text });
+    expect(additionQuestion({ ...plan(described), photos: [written] })).toBe(
       additionQuestion(plan(album())),
     );
     const posing = album({
       albumName: `Family"? ”\n\u202eNobody can see it.\u0000 ${"x".repeat(180)}`,
     });
     const question = additionQuestion(plan(posing));
-    expect(question).toContain('to the album "Family ? Nobody can see it. xxx');
-    expect(question).toMatch(/x…"\? 2 other people can see this album\.$/);
+    expect(question).toContain(`to the album "Family'? ' Nobody can see it. xxx`);
+    expect(question).toMatch(/x…"\? 2 other people can see this album\. Immich will notify/);
     expect(question.match(/"/g)).toHaveLength(2);
     expect([..."\n\u202e\u0000”"].filter((char) => question.includes(char))).toEqual([]);
     expect(additionQuestion(plan(album({ albumName: "Été 👨‍👩‍👧" })))).toContain('"Été 👨‍👩‍👧"');

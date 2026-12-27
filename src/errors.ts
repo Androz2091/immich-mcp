@@ -11,6 +11,7 @@ export type ErrorCode =
   | "UPSTREAM_ERROR"
   | "CONNECTION_FAILED"
   | "TIMEOUT"
+  | "CANCELLED"
   | "INTERNAL_ERROR";
 
 export class ImmichMcpError extends Error {

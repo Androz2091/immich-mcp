@@ -37,6 +37,7 @@ export function asset(overrides: Partial<Asset> & { id: string }): Asset {
     duration: null,
     isFavorite: false,
     visibility: "timeline",
+    ownerId: "u1",
     exifInfo: { city: "Playa Example", state: "Quintana Roo", country: "Mexico" },
     people: [],
     tags: [],
@@ -116,6 +117,7 @@ export const ALBUMS: Album[] = [
     startDate: "2024-06-14T00:00:00.000Z",
     endDate: "2024-06-20T00:00:00.000Z",
     shared: false,
+    albumUsers: [{ role: "owner", user: { id: "u1" } }],
   },
   {
     id: "99999999-9999-4999-8999-999999999999",
@@ -124,6 +126,10 @@ export const ALBUMS: Album[] = [
     startDate: null,
     endDate: null,
     shared: true,
+    albumUsers: ["u1", "u2"].map((id) => ({
+      role: id === "u1" ? "owner" : "editor",
+      user: { id },
+    })),
   },
 ];
 
@@ -256,8 +262,8 @@ export function fakeImmich(): FakeImmich {
   const mayShare = (id: string) => {
     const photo = photos.get(id);
     if (!photo || photo.visibility === "locked") return false;
-    if (photo.ownerId === "u2") return photo.visibility !== "archive";
-    return photo.ownerId !== "u3" || [...inAlbum.values()].some((ids) => ids.has(id));
+    if ([...inAlbum.values()].some((ids) => ids.has(id))) return true;
+    return photo.ownerId === "u2" ? photo.visibility !== "archive" : photo.ownerId !== "u3";
   };
 
   /** Puts photos in an album or takes them out, answering for each on its own as Immich does. */
@@ -287,7 +293,7 @@ export function fakeImmich(): FakeImmich {
       return json({ message: "Missing required permission: asset.delete" }, 403);
     }
     const chosen = (body.ids as string[]).map((id) => photos.get(id));
-    if (chosen.some((photo) => !photo || (photo.ownerId ?? "u1") !== "u1")) {
+    if (chosen.some((photo) => photo?.ownerId !== "u1")) {
       return json({ message: "Not found or no asset.delete access" }, 400);
     }
     for (const photo of chosen as Asset[]) change(photo);
@@ -444,7 +450,8 @@ export function fakeImmich(): FakeImmich {
     if (method === "GET" && path === "/api/albums") {
       if (search.get("assetId") === IDS.beach) return json([ALBUMS[0]]);
       if (search.get("assetId")) return json([]);
-      return json(albums);
+      const own = search.get("isOwned") === "true";
+      return json(albums.filter((album) => !own || album.albumUsers?.[0].user.id === "u1"));
     }
     if (method === "POST" && path === "/api/albums") {
       const refused = lacks("album.create", headers);
@@ -454,7 +461,7 @@ export function fakeImmich(): FakeImmich {
         albumName: body.albumName,
         assetCount: 0,
         shared: false,
-        albumUsers: [{ role: "owner" }],
+        albumUsers: [{ role: "owner", user: { id: "u1" } }],
         hasSharedLink: false,
       };
       albums.push(created);

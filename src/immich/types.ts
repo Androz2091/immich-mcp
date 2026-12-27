@@ -110,8 +110,8 @@ export interface Album {
   endDate?: string | null;
   /** Someone else has it too, or it has a link. */
   shared: boolean;
-  /** Everyone who has it: the owner first, then whom it is shared with. */
-  albumUsers?: { role: string }[];
+  /** Everyone who has it: the owner, then the user if that is someone else, then the others. */
+  albumUsers?: { role: string; user: { id: string } }[];
   /** It has a link that opens it for anyone. */
   hasSharedLink?: boolean;
 }
