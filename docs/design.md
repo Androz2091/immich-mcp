@@ -177,15 +177,18 @@ the server turns a video into images.
   nine times the same frame looks like a video in which nothing happens.
 - **ffmpeg reads from this server, which reads from Immich.** It has to seek, so a pipe will not
   do, and given Immich's address it would have the API key on its command line. So each call lends
-  it the video at an address on the loopback interface, gone when the call ends. Only the parts
-  asked for are read: nine frames of a 1.2 GB file take about 120 MB.
+  it the video at an address on the loopback interface, gone when the call ends.
+- **One megabyte at a time.** ffmpeg asks for everything up to the end of the file, reads a few
+  frames and hangs up. Passed on as it came, that made Immich read far ahead from its disk: 19 MB
+  sent for each frame of a real library, where two or three are used.
 - **ffmpeg gets nothing it could give away.** Videos come from anyone, and it parses them. It runs
   without this server's environment, and takes only the formats a camera or an app writes. A
   playlist is also a format to ffmpeg, and it would fetch the addresses in it.
 - **What Immich plays**, which is its transcoded copy where it made one: smaller, and with colors
   meant for ordinary screens.
 - **Bounded.** 40 seconds a call, and three frames decoded at a time over all calls. Each takes up
-  to a core, and about 130 MB for 4K. What was not read in time is named, as for photos.
+  to a core, and about 130 MB for 4K. What was not read in time is named, as for photos, and kept
+  apart from what cannot be read: someone who sorts videos would take a slow one for a broken one.
 - **No sound.** The descriptions tell the model that it has not heard anything.
 - **`sort: "largest"`** on the metadata search, because making room starts with the few videos that
   take most of it. Those results, and videos in any search, carry `fileSizeBytes`.

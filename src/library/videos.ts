@@ -48,8 +48,10 @@ export interface VideoFrames {
   image: ImageBytes;
   /** When each frame is, in the order they are shown. */
   times: string[];
-  /** Times whose frame could not be read. */
-  missing: string[];
+  /** Times not shown because the call ran out of time: nothing is wrong with the video. */
+  late: string[];
+  /** Times where the file has no picture that can be read. */
+  unreadable: string[];
   /** How long the whole video is; absent when Immich does not know. */
   length?: string;
 }
@@ -166,7 +168,7 @@ async function framesAt(
         return await whenDecoderFree(() => frameAt(url, time, px, ffmpeg, signal));
       } catch (err) {
         errors.push(err);
-        return undefined;
+        return signal.aborted ? "late" : "unreadable";
       }
     };
     const found = await Promise.all(times.map(read));
@@ -176,14 +178,15 @@ async function framesAt(
 
   const names = labels(times);
   const shown = pictures.flatMap((picture, index) =>
-    picture ? [{ picture, name: names[index] }] : [],
+    typeof picture === "string" ? [] : [{ picture, name: names[index] }],
   );
   if (times.length > 1) for (const { picture, name } of shown) drawTime(picture, name);
   const length = lengthOf(asset);
   return {
     image: await encode(sheet(shown.map(({ picture }) => picture)), ffmpeg),
     times: shown.map(({ name }) => name),
-    missing: names.filter((_, index) => !pictures[index]),
+    late: names.filter((_, index) => pictures[index] === "late"),
+    unreadable: names.filter((_, index) => pictures[index] === "unreadable"),
     ...(length === undefined ? {} : { length: clock(length) }),
   };
 }
@@ -223,7 +226,10 @@ async function frameAt(
   );
   const picture = parsePpm(output);
   if (!picture) {
-    throw new ImmichMcpError("UPSTREAM_ERROR", "This video has no picture that can be read.");
+    throw new ImmichMcpError(
+      "UPSTREAM_ERROR",
+      `No picture can be read at ${clock(seconds)}. The file may be incomplete, damaged or without any picture.`,
+    );
   }
   return picture;
 }

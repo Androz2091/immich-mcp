@@ -5,10 +5,13 @@ import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
+import { ImmichMcpError } from "../errors.js";
 import type { ImmichClient } from "../immich/client.js";
 
 /** What ffmpeg needs to know about an answer to seek in the file. */
 const PASSED_ON = ["content-type", "content-length", "content-range", "accept-ranges"];
+/** How much of a video is asked of Immich at a time. */
+const PIECE_BYTES = 1024 * 1024;
 
 /**
  * Lends one video to ffmpeg, at an address on the loopback interface that only `use` knows and
@@ -30,13 +33,25 @@ export async function withVideoSource<T>(
     // ffmpeg hangs up as soon as it has what it wants, long before the end of the file.
     const hungUp = new AbortController();
     res.once("close", () => hungUp.abort());
+    const play = (part?: string) => client.until(hungUp.signal).playVideo(id, part);
     try {
-      const video = await client.until(hungUp.signal).playVideo(id, range);
-      const headers = PASSED_ON.flatMap((name) => {
-        const value = video.headers.get(name);
-        return value ? [[name, value] as const] : [];
-      });
-      res.writeHead(video.status, Object.fromEntries(headers));
+      const from = Number(/^bytes=(\d+)-$/.exec(range ?? "")?.[1] ?? Number.NaN);
+      const video = await play(Number.isNaN(from) ? range : piece(from));
+      const headers = Object.fromEntries(
+        PASSED_ON.flatMap((name) => {
+          const value = video.headers.get(name);
+          return value ? [[name, value] as const] : [];
+        }),
+      );
+      const size = Number(/\/(\d+)$/.exec(headers["content-range"] ?? "")?.[1] ?? Number.NaN);
+      if (video.status === 206 && from < size) {
+        headers["content-length"] = String(size - from);
+        headers["content-range"] = `bytes ${from}-${size - 1}/${size}`;
+        res.writeHead(206, headers);
+        await pipeline(restOf(video, from, size, play), res);
+        return;
+      }
+      res.writeHead(video.status, headers);
       if (!video.body) res.end();
       else await pipeline(Readable.fromWeb(video.body as ReadableStream), res);
     } catch (err) {
@@ -61,5 +76,34 @@ export async function withVideoSource<T>(
   } finally {
     server.close();
     server.closeAllConnections();
+  }
+}
+
+const piece = (from: number) => `bytes=${from}-${from + PIECE_BYTES - 1}`;
+
+/**
+ * A video from one byte to its end, asked of Immich piece by piece as ffmpeg takes it. ffmpeg
+ * always wants everything up to the end, reads a few frames and hangs up. Asked for that, Immich
+ * would send, and read from its disk, many times what is used before it notices.
+ */
+async function* restOf(
+  first: Response,
+  from: number,
+  size: number,
+  play: (part: string) => Promise<Response>,
+): AsyncGenerator<Uint8Array> {
+  let video = first;
+  for (let at = from; ; video = await play(piece(at))) {
+    const start = at;
+    if (video.status === 206 && video.body) {
+      for await (const chunk of video.body as ReadableStream<Uint8Array>) {
+        at += chunk.length;
+        yield chunk;
+      }
+    }
+    if (at >= size) return;
+    if (at === start) {
+      throw new ImmichMcpError("UPSTREAM_ERROR", "Immich stopped sending the video.", true);
+    }
   }
 }
