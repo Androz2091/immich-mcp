@@ -188,9 +188,14 @@ export interface FakeImmich {
   sessions: Set<string>;
   /**
    * The photos an id lookup, the trash and a restore work on: `ASSETS` unless a test adds its
-   * own. Their owner is "u1", as is every key here, unless `ownerId` says otherwise.
+   * own. Their owner is "u1", as is every key here, unless `ownerId` says otherwise: "u2" is a
+   * partner, and photos of "u3" are only seen through an album that has them.
    */
   photos: Map<string, Asset>;
+  /** What `GET /albums` lists: `ALBUMS`, and what a test or a call adds. */
+  albums: Album[];
+  /** The photos in each album, by album id. */
+  inAlbum: Map<string, Set<string>>;
   /** Immich's trash settings. */
   trash: { enabled: boolean; days: number };
   /** Overrides the response for one endpoint; it gets the request's init, signal included. */
@@ -238,6 +243,38 @@ export function fakeImmich(): FakeImmich {
   const overrides = new Map<string, (init?: RequestInit) => Response | Promise<Response>>();
   const photos = new Map(Object.entries(ASSETS).map(([id, photo]) => [id, { ...photo }]));
   const trash = { enabled: true, days: 30 };
+  const albums = ALBUMS.map((album) => ({ ...album }));
+  const inAlbum = new Map(albums.map((album) => [album.id, new Set<string>()]));
+
+  const lacks = (permission: string, headers: Headers): Response | undefined => {
+    const permissions = apiKeys.get(headers.get("x-api-key") ?? "") ?? [];
+    if (permissions.includes(permission) || permissions.includes("all")) return undefined;
+    return json({ message: `Missing required permission: ${permission}` }, 403);
+  };
+
+  /** Immich's rule for what may go in an album: one's own, a partner's, or seen in an album. */
+  const mayShare = (id: string) => {
+    const photo = photos.get(id);
+    if (!photo || photo.visibility === "locked") return false;
+    if (photo.ownerId === "u2") return photo.visibility !== "archive";
+    return photo.ownerId !== "u3" || [...inAlbum.values()].some((ids) => ids.has(id));
+  };
+
+  /** Puts photos in an album or takes them out, answering for each on its own as Immich does. */
+  const changeAlbumPhotos = (album: Album, ids: string[], add: boolean) => {
+    const inside = inAlbum.get(album.id) as Set<string>;
+    const results = ids.map((id) => {
+      if (inside.has(id) === add) {
+        return { id, success: false, error: add ? "duplicate" : "not_found" };
+      }
+      if (add && !mayShare(id)) return { id, success: false, error: "no_permission" };
+      if (add) inside.add(id);
+      else inside.delete(id);
+      return { id, success: true };
+    });
+    album.assetCount += results.filter(({ success }) => success).length * (add ? 1 : -1);
+    return results;
+  };
 
   /** Immich checks every id first, and refuses the whole request over one it does not like. */
   const changePhotos = (
@@ -340,8 +377,15 @@ export function fakeImmich(): FakeImmich {
       const ids: string[] = body.filter.or.map((branch: any) => branch.id.eq);
       const uuid4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
       if (!ids.every((id) => uuid4.test(id))) return json({ message: ["Invalid UUID"] }, 400);
+      const within: string[] | undefined = body.filter.albumIds?.any;
       const found = [...photos.values()].filter(
-        (photo) => ids.includes(photo.id) && body.filter.visibility.in.includes(photo.visibility),
+        (photo) =>
+          ids.includes(photo.id) &&
+          body.filter.visibility.in.includes(photo.visibility) &&
+          // Confined to albums, Immich finds what is in them, whoever took it.
+          (within
+            ? within.some((album) => inAlbum.get(album)?.has(photo.id))
+            : photo.ownerId !== "u3"),
       );
       return json(page(found.slice(0, body.size)));
     }
@@ -400,7 +444,34 @@ export function fakeImmich(): FakeImmich {
     if (method === "GET" && path === "/api/albums") {
       if (search.get("assetId") === IDS.beach) return json([ALBUMS[0]]);
       if (search.get("assetId")) return json([]);
-      return json(ALBUMS);
+      return json(albums);
+    }
+    if (method === "POST" && path === "/api/albums") {
+      const refused = lacks("album.create", headers);
+      if (refused) return refused;
+      const created: Album = {
+        id: `88888888-8888-4888-8888-${String(++serial).padStart(12, "0")}`,
+        albumName: body.albumName,
+        assetCount: 0,
+        shared: false,
+        albumUsers: [{ role: "owner" }],
+        hasSharedLink: false,
+      };
+      albums.push(created);
+      inAlbum.set(created.id, new Set());
+      // What may not be shared is left out without a word.
+      changeAlbumPhotos(created, body.assetIds ?? [], true);
+      return json(created, 201);
+    }
+    const changed = /^\/api\/albums\/([^/]+)(\/assets)?$/.exec(path);
+    if (changed && ["PATCH", "PUT", "DELETE"].includes(method)) {
+      const permission = { PATCH: "album.update", PUT: "albumAsset.create" }[method];
+      const refused = lacks(permission ?? "albumAsset.delete", headers);
+      if (refused) return refused;
+      const album = albums.find(({ id }) => id === changed[1]);
+      if (!album) return json({ message: "Not found or no album access" }, 400);
+      if (method === "PATCH") return json(Object.assign(album, body));
+      if (changed[2]) return json(changeAlbumPhotos(album, body.ids, method === "PUT"));
     }
     const ocr = /^\/api\/assets\/([^/]+)\/ocr$/.exec(path);
     if (method === "GET" && ocr) return json(OCR[ocr[1]] ?? []);
@@ -444,6 +515,8 @@ export function fakeImmich(): FakeImmich {
     createdKeys,
     sessions,
     photos,
+    albums,
+    inAlbum,
     trash,
     clock,
     callsTo: (method, path) => calls.filter((c) => c.method === method && c.path === path),

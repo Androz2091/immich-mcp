@@ -6,15 +6,16 @@ import { createHash, randomBytes } from "node:crypto";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { apiKeyOf, createOAuthServer, upkeepOf } from "../auth/oauth.js";
+import { UPKEEP_ALLOWS } from "../auth/page.js";
 import { loadUpkeep } from "../config.js";
 import { ConfigurationError } from "../errors.js";
 import { ImmichClient } from "../immich/client.js";
 import type { Asset } from "../immich/types.js";
 import { PhotoLibrary } from "../library/PhotoLibrary.js";
+import { MAX_UPKEEP_PHOTOS } from "../library/changes.js";
 import { heldPermissions } from "../library/heldPermissions.js";
-import { MAX_UPKEEP_PHOTOS } from "../library/trash.js";
 import { DESCRIPTION, INSTRUCTIONS, createServer } from "../main.js";
 import { createHttpHandler, dispatchTool, serveHttp } from "../mcp/tools.js";
 import { PHOTO_TOOLS } from "../tools/index.js";
@@ -24,101 +25,19 @@ import {
   trashQuestion,
   upkeepToolsFor,
 } from "../tools/upkeep.js";
+import { BASE, CREATED_PERMISSIONS, IDS, READ_PERMISSIONS, asset } from "./fakeImmich.js";
 import {
-  BASE,
-  CREATED_PERMISSIONS,
-  type FakeImmich,
-  IDS,
-  READ_PERMISSIONS,
-  asset,
-  fakeImmich,
-} from "./fakeImmich.js";
+  type Answer,
+  type Era,
+  YES,
+  addPhotos,
+  call as callTool,
+  connect,
+  handles,
+  setup,
+} from "./upkeepClient.js";
 
-type Era = "legacy" | "modern";
-type Answer = { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };
-/** What the user does at their first, second… question. */
-type User = (fake: FakeImmich, nth: number) => Answer;
-const YES: Answer = { action: "accept", content: { confirm: true } };
-
-const fakes: FakeImmich[] = [];
-const handles: Array<{ close: () => Promise<void> }> = [];
-
-afterEach(async () => {
-  await Promise.all(handles.splice(0).map((handle) => handle.close()));
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-  // After every test here: only the two calls that can be undone, and never with `force`.
-  for (const fake of fakes.splice(0)) {
-    for (const call of fake.calls) {
-      if (call.method === "DELETE" && !call.path.startsWith("/api/api-keys/")) {
-        expect(call.path).toBe("/api/assets");
-        expect(call.body.force).toBe(false);
-      }
-      if (call.path.startsWith("/api/trash/")) expect(call.path).toBe("/api/trash/restore/assets");
-    }
-  }
-});
-
-function setup(permissions = [...CREATED_PERMISSIONS, "asset.delete"]) {
-  const fake = fakeImmich();
-  fakes.push(fake);
-  fake.apiKeys.set("k", permissions);
-  const client = new ImmichClient({ baseUrl: BASE, apiKey: "k", timeoutMs: 30_000 }, fake.fetch);
-  const library = new PhotoLibrary(client, { publicUrl: BASE, timeZone: "America/Chicago" });
-  return { fake, client, library };
-}
-
-/** A photo id: `n` in its last digits. */
-const photoId = (n: number) => `55555555-5555-4555-8555-${String(n).padStart(12, "0")}`;
-
-function addPhotos(fake: FakeImmich, count: number, overrides: Partial<Asset> = {}): string[] {
-  const ids = Array.from({ length: count }, (_, i) => photoId(fake.photos.size + i));
-  for (const id of ids) fake.photos.set(id, asset({ id, ...overrides }));
-  return ids;
-}
-
-/** A client on a server where upkeep is on, whose user gives `answer` to every question. */
-async function connect(
-  era: Era,
-  { answer = YES, elicits = true, permissions }: ConnectOptions = {},
-): Promise<{ client: Client; fake: FakeImmich; asked: any[] }> {
-  const { fake, library } = setup(permissions);
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  handles.push(
-    serveStdio(() => createServer(library, UPKEEP_PERMISSIONS), { transport: serverTransport }),
-  );
-  const client = new Client(
-    { name: "upkeep-test", version: "0.0.0" },
-    {
-      versionNegotiation: { mode: era === "modern" ? { pin: "2026-07-28" } : "legacy" },
-      ...(elicits ? { capabilities: { elicitation: { form: {} } } } : {}),
-    },
-  );
-  const asked: any[] = [];
-  if (elicits) {
-    client.setRequestHandler("elicitation/create", async (request: any) => {
-      asked.push(request.params);
-      return (typeof answer === "function" ? answer(fake, asked.length) : answer) as any;
-    });
-  }
-  await client.connect(clientTransport);
-  return { client, fake, asked };
-}
-
-interface ConnectOptions {
-  answer?: Answer | User;
-  elicits?: boolean;
-  permissions?: string[];
-}
-
-const call = async (client: Client, name: string, ids: string[]) => {
-  const result = (await client.callTool({ name, arguments: { ids } })) as any;
-  return {
-    isError: result.isError === true,
-    data: result.structuredContent,
-    error: result.isError ? JSON.parse(result.content[0].text) : undefined,
-  };
-};
+const call = (client: Client, name: string, ids: string[]) => callTool(client, name, { ids });
 
 describe("who sees the upkeep tools", () => {
   const listed = async (upkeep?: readonly string[]) => {
@@ -173,8 +92,14 @@ describe("who sees the upkeep tools", () => {
   it("refuses unknown arguments, and names every field in camelCase", () => {
     for (const tool of UPKEEP_TOOLS) {
       expect((tool.inputSchema as any).additionalProperties, tool.name).toBe(false);
-      expect(Object.keys((tool.inputSchema as any).properties), tool.name).toEqual(["ids"]);
+      for (const field of Object.keys((tool.inputSchema as any).properties)) {
+        expect(["ids", "album", "name"], tool.name).toContain(field);
+      }
     }
+  });
+
+  it("the sign-in page can say what every permission is for", () => {
+    expect(Object.keys(UPKEEP_ALLOWS)).toEqual(UPKEEP_PERMISSIONS);
   });
 });
 
@@ -484,13 +409,13 @@ describe("with the server's own key", () => {
     expect(await Promise.all([held(), held()])).toEqual([[], []]);
     expect(fake.callsTo("GET", "/api/api-keys/me")).toHaveLength(1);
 
-    fake.apiKeys.set("k", [...READ_PERMISSIONS, "asset.delete", "album.update"]);
+    fake.apiKeys.set("k", [...READ_PERMISSIONS, "asset.delete", "album.delete"]);
     expect(await held()).toEqual([]);
     now += 5 * 60_000;
     expect(await held()).toEqual(["asset.delete"]);
     fake.apiKeys.set("k", ["all"]);
     now += 5 * 60_000;
-    expect(await held()).toEqual(["asset.delete"]);
+    expect(await held()).toEqual(UPKEEP_PERMISSIONS);
     expect(fake.callsTo("GET", "/api/api-keys/me")).toHaveLength(3);
   });
 
@@ -708,7 +633,10 @@ describe("with sign-in", () => {
       const { status, after } = await signIn({ api_key: key });
       expect(status).toBe(400);
       expect(after).toContain(`allows more than this needs (${shown})`);
-      expect(after).toContain("asset.delete to let the app change your library");
+      expect(after).toContain(
+        "(and asset.delete, album.create, albumAsset.create, albumAsset.delete, album.update " +
+          "to let the app change your library)",
+      );
     }
   });
 
@@ -721,7 +649,7 @@ describe("with sign-in", () => {
     const ticked = await signIn({ ...password, upkeep: "on" });
     expect(fake.createdKeys.map((key) => key.permissions)).toEqual([
       CREATED_PERMISSIONS,
-      [...CREATED_PERMISSIONS, "asset.delete"],
+      [...CREATED_PERMISSIONS, ...UPKEEP_PERMISSIONS],
     ]);
     expect((await upkeepTools(plain.tokens.access_token)).names).toEqual([]);
     expect((await upkeepTools(ticked.tokens.access_token)).names).toContain("trash_photos");
@@ -774,8 +702,11 @@ describe("with sign-in", () => {
     const { signIn } = server({ passwordSignIn: false });
     const { html } = await signIn({ api_key: READ_KEY });
     expect(html).not.toContain('type="checkbox"');
-    expect(html).toContain("Add <code>asset.delete</code> only if this app may also move photos");
-    expect(html).toContain("Without <code>asset.delete</code> the key can only read.");
+    expect(html).toContain(
+      "<li><code>asset.delete</code> to move photos to the trash and back</li>",
+    );
+    expect(html).toContain("<li><code>album.create</code> to make albums</li>");
+    expect(html).toContain("Without those, the key can only read.");
   });
 });
 

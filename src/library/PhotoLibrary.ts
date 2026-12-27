@@ -16,10 +16,22 @@ import type {
   Tag,
   ThumbnailSize,
 } from "../immich/types.js";
+import {
+  type AlbumPlan,
+  addToAlbum,
+  albumToChange,
+  createAlbum,
+  freeName,
+  planAddition,
+  planRemoval,
+  removeFromAlbum,
+  renameAlbum,
+} from "./albums.js";
+import type { Skipped } from "./changes.js";
 import { takenRange, wallClock } from "./dates.js";
 import { countPhotosByTag, tagCountNote } from "./tagCounts.js";
 import { containsPattern, fold, isUuid } from "./text.js";
-import { type Skipped, type TrashPlan, planTrash, restore, trash } from "./trash.js";
+import { type TrashPlan, planTrash, restore, trash } from "./trash.js";
 import { yearlyRanges } from "./yearly.js";
 
 /** The filters every search tool accepts, in the words a model uses. */
@@ -1147,6 +1159,96 @@ export class PhotoLibrary {
   async restorePhotos(ids: string[]): Promise<{ restored: number; skipped?: Skipped[] }> {
     const { changed, skipped } = await restore(this.client, ids);
     return { restored: changed, ...(skipped.length > 0 ? { skipped } : {}) };
+  }
+
+  /** The albums as they are now: a change must not start from a list that is minutes old. */
+  private albumsNow(): Promise<Album[]> {
+    return this.load(this.albums, () => this.client.listAlbums());
+  }
+
+  /** Makes a change to the albums, after which the list is loaded anew, however it ended. */
+  private async changeAlbums<T>(change: () => Promise<T>): Promise<T> {
+    try {
+      return await change();
+    } finally {
+      // `expires` keeps out a list that was asked for before the change and arrives after it.
+      const expires = Date.now() + this.cacheTtlMs;
+      Object.assign(this.albums, { list: undefined, loading: undefined, expires });
+    }
+  }
+
+  private albumLink({ id, albumName }: Album) {
+    return { id, name: albumName, url: `${this.options.publicUrl}/albums/${id}` };
+  }
+
+  async createAlbum(name: string, ids: string[]) {
+    const albums = await this.albumsNow();
+    const free = freeName(albums, name);
+    const wanted =
+      ids.length > 0
+        ? await planAddition(this.client, albums, ids)
+        : { photos: [], borrowed: [], skipped: [] };
+    if (ids.length > 0 && wanted.photos.length === 0) {
+      const why = [...new Set(wanted.skipped.map(({ reason }) => reason))].join(" ");
+      throw new NotFoundError(`No album was made, as none of these photos can go in it. ${why}`);
+    }
+    const { album, changed, skipped } = await this.changeAlbums(() =>
+      createAlbum(this.client, free, wanted),
+    );
+    return {
+      album: this.albumLink(album),
+      added: changed,
+      ...(skipped.length > 0 ? { skipped } : {}),
+    };
+  }
+
+  /** What putting these photos in an album would do. Changes nothing. */
+  async planAddToAlbum(ref: string, ids: string[]): Promise<AlbumPlan> {
+    const albums = await this.albumsNow();
+    const album = albumToChange(albums, ref);
+    return { album, ...(await planAddition(this.client, albums, ids, album)) };
+  }
+
+  async addToAlbum(plan: AlbumPlan) {
+    const { changed, skipped } = await this.changeAlbums(() => addToAlbum(this.client, plan));
+    return {
+      album: this.albumLink(plan.album),
+      added: changed,
+      ...(skipped.length > 0 ? { skipped } : {}),
+    };
+  }
+
+  /** What taking these photos out of an album would do. Changes nothing. */
+  async planRemoveFromAlbum(ref: string, ids: string[]): Promise<AlbumPlan> {
+    const album = albumToChange(await this.albumsNow(), ref);
+    return { album, ...(await planRemoval(this.client, album, ids)) };
+  }
+
+  async removeFromAlbum(plan: AlbumPlan) {
+    const { changed, skipped } = await this.changeAlbums(() => removeFromAlbum(this.client, plan));
+    return {
+      album: this.albumLink(plan.album),
+      removed: changed,
+      ...(skipped.length > 0 ? { skipped } : {}),
+    };
+  }
+
+  /** The album and the name it would get. Changes nothing. */
+  async planRenameAlbum(ref: string, name: string): Promise<{ album: Album; name: string }> {
+    const albums = await this.albumsNow();
+    const album = albumToChange(albums, ref);
+    const others = albums.filter((other) => other.id !== album.id);
+    return { album, name: freeName(others, name) };
+  }
+
+  async renameAlbum({ album, name }: { album: Album; name: string }) {
+    if (name !== album.albumName) {
+      await this.changeAlbums(() => renameAlbum(this.client, album, name));
+    }
+    return {
+      album: this.albumLink({ ...album, albumName: name }),
+      previousName: album.albumName,
+    };
   }
 
   // ----- shaping ------------------------------------------------------------

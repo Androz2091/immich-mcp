@@ -212,3 +212,25 @@ export const restoreResultSchema = v.object({
   restored: v.pipe(v.number(), v.description("How many photos and videos came back.")),
   skipped: skippedSchema,
 });
+
+const changedAlbumSchema = v.object({ id: v.string(), name: v.string(), url: v.string() });
+
+export const filledAlbumResultSchema = v.object({
+  album: changedAlbumSchema,
+  added: v.pipe(v.number(), v.description("How many photos and videos were put in it.")),
+  skipped: skippedSchema,
+});
+
+export const emptiedAlbumResultSchema = v.object({
+  album: changedAlbumSchema,
+  removed: v.pipe(
+    v.number(),
+    v.description("How many photos and videos were taken out of it. The library still has them."),
+  ),
+  skipped: skippedSchema,
+});
+
+export const renamedAlbumResultSchema = v.object({
+  album: changedAlbumSchema,
+  previousName: v.pipe(v.string(), v.description("What it was called, to undo this.")),
+});
