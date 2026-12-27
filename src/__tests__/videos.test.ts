@@ -123,7 +123,8 @@ describe("viewVideo", () => {
     expect(frames).toEqual({
       image: { mimeType: "image/jpeg", data: Buffer.from("sheet") },
       times: ["0:03", "0:10", "0:17", "0:24", "0:31", "0:38", "0:45", "0:52", "0:59"],
-      missing: [],
+      late: [],
+      unreadable: [],
       length: "1:03",
     });
     expect(ffmpeg.seeks).toHaveLength(9);
@@ -168,7 +169,7 @@ describe("viewVideo", () => {
       }).run;
     const { frames } = await setup(broken(50)).library.viewVideo(IDS.video);
     expect(frames.times).toHaveLength(7);
-    expect(frames.missing).toEqual(["0:52", "0:59"]);
+    expect([frames.unreadable, frames.late]).toEqual([["0:52", "0:59"], []]);
     await expect(setup(broken(-1)).library.viewVideo(IDS.video)).rejects.toThrow(/damaged/);
   });
 
@@ -176,7 +177,9 @@ describe("viewVideo", () => {
     const slow = fakeFfmpeg((seconds, signal) => (seconds > 20 ? stall({ signal }) : undefined));
     const { frames } = await setup(slow.run).library.viewVideo(IDS.video, {}, 200);
     expect(frames.times).toEqual(["0:03", "0:10", "0:17"]);
-    expect(frames.missing).toEqual(["0:24", "0:31", "0:38", "0:45", "0:52", "0:59"]);
+    // Not "unreadable": who sorts videos would take that for a damaged file.
+    expect(frames.late).toEqual(["0:24", "0:31", "0:38", "0:45", "0:52", "0:59"]);
+    expect(frames.unreadable).toEqual([]);
 
     const stuck = fakeFfmpeg((_, signal) => stall({ signal }));
     const error = await setup(stuck.run).library.viewVideo(IDS.video, {}, 200).catch(toImmichError);
@@ -267,8 +270,10 @@ describe.skipIf(missing && !process.env.CI)("with the real ffmpeg", () => {
   /** Red, then green, then blue, three seconds each, in 320 by 180. */
   function film(name: string, ...options: string[]): Buffer {
     const file = join(dir, name);
+    // Plain colors take almost no room: with noise, every second of the film weighs the same.
     const colors = ["red", "lime", "blue"].flatMap((color) => [
-      ...["-f", "lavfi", "-i", `color=${color}:size=320x180:rate=10:duration=3`],
+      ...["-f", "lavfi", "-i"],
+      `color=${color}:size=320x180:rate=10:duration=3,noise=alls=40:allf=t`,
     ]);
     const args = [...colors, "-filter_complex", "concat=n=3", ...options, file];
     const { status, stderr } = spawnSync("ffmpeg", ["-v", "error", "-y", ...args]);
@@ -283,13 +288,16 @@ describe.skipIf(missing && !process.env.CI)("with the real ffmpeg", () => {
     fake.respond("GET", `/api/assets/${id(1)}`, () => Response.json(video(1, duration)));
     fake.respond("GET", `/api/assets/${id(1)}/video/playback`, (init) => {
       const range = /^bytes=(\d+)-(\d*)$/.exec(new Headers(init?.headers).get("range") ?? "");
-      const headers = { "content-type": type, "accept-ranges": "bytes" };
-      if (!range) return new Response(data, { headers });
-      const start = Number(range[1]);
-      const end = Math.min(range[2] ? Number(range[2]) : Number.POSITIVE_INFINITY, data.length - 1);
+      const start = Number(range?.[1] ?? 0);
+      const end = Math.min(Number(range?.[2] || Number.POSITIVE_INFINITY), data.length - 1);
       return new Response(data.subarray(start, end + 1), {
-        status: 206,
-        headers: { ...headers, "content-range": `bytes ${start}-${end}/${data.length}` },
+        status: range ? 206 : 200,
+        headers: {
+          "content-type": type,
+          "accept-ranges": "bytes",
+          "content-length": String(end - start + 1),
+          ...(range ? { "content-range": `bytes ${start}-${end}/${data.length}` } : {}),
+        },
       });
     });
     return { fake, library };
@@ -316,6 +324,18 @@ describe.skipIf(missing && !process.env.CI)("with the real ffmpeg", () => {
     const plays = fake.callsTo("GET", `/api/assets/${id(1)}/video/playback`);
     expect(plays.length).toBeGreaterThanOrEqual(9);
     expect(plays.every((play) => play.headers.get("x-api-key") === "k")).toBe(true);
+  });
+
+  it("says that a file cut short may be incomplete, and shows what is left of it", async () => {
+    // Its index is at the front, as phones write it, and promises frames that are not there.
+    const even = ["-c:v", "mpeg4", "-g", "5", "-q:v", "3"];
+    const whole = film("whole.mp4", ...even, "-movflags", "+faststart");
+    const { library } = playing(whole.subarray(0, whole.length * 0.6));
+    const { frames } = await library.viewVideo(id(1));
+    expect([frames.times[0], frames.unreadable.at(-1)]).toEqual(["0:00", "0:08"]);
+    expect([...frames.times, ...frames.unreadable]).toHaveLength(9);
+    expect([frames.times.length, frames.late]).toEqual([5, []]);
+    await expect(library.viewVideo(id(1), { at: "0:08" })).rejects.toThrow(/0:08.*incomplete/);
   });
 
   it("holds the last frame up to the end, and turns what was filmed upright", async () => {

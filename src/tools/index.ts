@@ -191,8 +191,15 @@ const caption = (photo: PhotoSummary) =>
     .filter(Boolean)
     .join(" · ");
 
-const unread = ({ missing }: VideoFrames) =>
-  missing.length > 0 ? ` Could not be read: ${missing.join(", ")}.` : "";
+/** The frames a sheet lacks, and whether that says something about the video. */
+const lacking = ({ late, unreadable }: VideoFrames) =>
+  [
+    late.length > 0 && ` Not read in time, ask for them again: ${late.join(", ")}.`,
+    unreadable.length > 0 &&
+      ` No picture can be read at ${unreadable.join(", ")}: the file may be incomplete or damaged.`,
+  ]
+    .filter(Boolean)
+    .join("");
 
 export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
   {
@@ -482,7 +489,7 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
             imageContent(frames.image),
             {
               type: "text",
-              text: `${caption(video)}\n${which}${length}${unread(frames)}\n${video.url}`,
+              text: `${caption(video)}\n${which}${length}${lacking(frames)}\n${video.url}`,
             },
           ],
         };
@@ -528,7 +535,7 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
           const { frames } = video;
           const length = frames.length ? ` (lasts ${frames.length})` : "";
           content.push(
-            { type: "text", text: `${video.id}${length}:${unread(frames)}` },
+            { type: "text", text: `${video.id}${length}:${lacking(frames)}` },
             imageContent(frames.image),
           );
         }
