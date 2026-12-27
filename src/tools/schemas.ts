@@ -37,6 +37,7 @@ const totalEntries = {
 const appliedSchema = v.object({
   people: v.optional(v.array(v.object({ id: v.string(), name: v.string() }))),
   album: v.optional(v.object({ id: v.string(), name: v.string() })),
+  notInAlbum: v.optional(v.boolean()),
   city: v.optional(v.string()),
   state: v.optional(v.string()),
   country: v.optional(v.string()),

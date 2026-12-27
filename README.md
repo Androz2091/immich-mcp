@@ -49,7 +49,7 @@ before turning them on.
   under `applied`.
 - **The same filters on every search**, grouped like Immich's own filter panel:
   `people`, `place {city, state, country}`, `taken {from, to, everyYear}`, `camera {make, model, lens}`,
-  `album`, `tags` / `untagged`, `minRating` / `unrated`, `mediaType`, `favoritesOnly`,
+  `album` / `notInAlbum`, `tags` / `untagged`, `minRating` / `unrated`, `mediaType`, `favoritesOnly`,
   `includeArchived`. An argument a tool does not have is refused, never silently ignored.
 - **The same days of every year in one search**: `taken: {everyYear: "12-25"}` is every Christmas.
   It also takes a month (`"07"`) or a range (`"12-24..01-02"`); `from` and `to` limit the years.

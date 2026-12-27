@@ -668,6 +668,9 @@ the batch, what was left out is reported) holds for them.
   without a word; when it counts fewer than it was sent, they are looked up and reported.
 - **No change for a call that was given up on.** The signal is checked right before the change is
   sent, since nobody would learn that it was made.
+- **`notInAlbum` on every search.** To sort what is left, an agent has to find it first. It is
+  Immich's own "Not in any album" (`hasAlbums` in its `filter`), and counts the albums of other
+  people too. It only reads, so every key gets it.
 - **Changes start from a fresh list of albums.** The list the searches use may be five minutes old,
   and is dropped after a change, so that a new album can be used as a filter at once.
 - **Other people's photos can go in an album,** as in Immich, when they are a partner's or in an

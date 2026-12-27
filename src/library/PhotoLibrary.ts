@@ -54,6 +54,8 @@ export interface CommonFilters {
   people?: string[];
   /** Album name or id. */
   album?: string;
+  /** Only photos in no album at all. */
+  notInAlbum?: boolean;
   /** Where it was taken. */
   place?: { city?: string; state?: string; country?: string };
   /** When it was taken: calendar periods or timestamps, both ends inclusive. */
@@ -110,6 +112,7 @@ export type ViewedPhoto = { id: string; image: ImageBytes } | { id: string; miss
 export interface AppliedFilters {
   people?: { id: string; name: string }[];
   album?: { id: string; name: string };
+  notInAlbum?: boolean;
   city?: string;
   state?: string;
   country?: string;
@@ -493,6 +496,9 @@ export class PhotoLibrary {
     if (filters.unrated && filters.minRating !== undefined) {
       throw new InputError("unrated cannot be combined with minRating.");
     }
+    if (filters.notInAlbum && filters.album) {
+      throw new InputError("notInAlbum cannot be combined with album.");
+    }
 
     const { place = {}, camera = {} } = filters;
     const [people, album, city, state, country, make, model, lens, tags] = await Promise.all([
@@ -526,6 +532,10 @@ export class PhotoLibrary {
     if (album) {
       filter.albumIds = { any: [album.id] };
       applied.album = album;
+    }
+    if (filters.notInAlbum) {
+      filter.hasAlbums = { eq: false };
+      applied.notInAlbum = true;
     }
     if (city) {
       filter.city = { in: city };

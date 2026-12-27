@@ -186,6 +186,7 @@ export interface SearchFilter {
   visibility?: { in: AssetVisibility[] };
   isFavorite?: { eq: boolean };
   hasTags?: { eq: boolean };
+  hasAlbums?: { eq: boolean };
   city?: { in: string[] };
   state?: { in: string[] };
   country?: { in: string[] };
