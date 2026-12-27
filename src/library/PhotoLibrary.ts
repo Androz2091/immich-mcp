@@ -10,12 +10,13 @@ import type {
   PersonRef,
   SearchAssetPage,
   SearchFilter,
-  SearchOrderField,
+  SearchOrder,
   SuggestionScope,
   SuggestionType,
   Tag,
   ThumbnailSize,
 } from "../immich/types.js";
+import { type Ffmpeg, runFfmpeg } from "../video/ffmpeg.js";
 import {
   type AlbumPlan,
   addToAlbum,
@@ -29,9 +30,19 @@ import {
 } from "./albums.js";
 import type { Skipped } from "./changes.js";
 import { takenRange, wallClock } from "./dates.js";
+import { mapLimit } from "./mapLimit.js";
 import { countPhotosByTag, tagCountNote } from "./tagCounts.js";
 import { containsPattern, fold, isUuid } from "./text.js";
 import { type TrashPlan, planTrash, restore, trash } from "./trash.js";
+import {
+  VIEW_VIDEOS_MS,
+  type VideoFrames,
+  type VideoMoments,
+  type ViewedVideo,
+  deadline,
+  severalVideos,
+  videoFrames,
+} from "./videos.js";
 import { yearlyRanges } from "./yearly.js";
 
 /** The filters every search tool accepts, in the words a model uses. */
@@ -76,8 +87,18 @@ export interface PhotoSummary {
   people?: string[];
   isFavorite: boolean;
   durationSeconds?: number;
+  /** For videos, and for every result of a search that sorts by it. */
+  fileSizeBytes?: number;
   url: string;
 }
+
+/** The orders a metadata search can list in, as Immich names them. */
+const ORDERS = {
+  newest: { field: "fileCreatedAt", direction: "desc" },
+  oldest: { field: "fileCreatedAt", direction: "asc" },
+  largest: { field: "fileSizeInBytes", direction: "desc" },
+} as const satisfies Record<string, SearchOrder>;
+export type SortOrder = keyof typeof ORDERS;
 
 /** One photo of a `viewPhotos` call: its thumbnail, or why there is none. */
 export type ViewedPhoto = { id: string; image: ImageBytes } | { id: string; missing: string };
@@ -115,6 +136,8 @@ export interface LibraryOptions {
   timeZone: string;
   /** How long album and place lists are cached. */
   cacheTtlMs?: number;
+  /** Reads the frames of videos; `ffmpeg` on this machine unless a test says otherwise. */
+  ffmpeg?: Ffmpeg;
 }
 
 /** How long a caller waits for a request someone else started before a second one starts. */
@@ -217,6 +240,10 @@ export class PhotoLibrary {
 
   get timeZone(): string {
     return this.options.timeZone;
+  }
+
+  private get ffmpeg(): Ffmpeg {
+    return this.options.ffmpeg ?? runFfmpeg;
   }
 
   // ----- resolution ---------------------------------------------------------
@@ -649,7 +676,7 @@ export class PhotoLibrary {
       description?: string;
       limit: number;
       cursor?: string;
-      sort?: "newest" | "oldest";
+      sort?: SortOrder;
     } & CommonFilters,
   ) {
     const { filter, applied } = await this.buildFilter(args);
@@ -657,18 +684,21 @@ export class PhotoLibrary {
     if (args.path?.trim()) filter.originalPath = { like: containsPattern(args.path) };
     if (args.description?.trim()) filter.description = { like: containsPattern(args.description) };
     const totalFor = this.countMatches(filter, args.cursor);
-    const field: SearchOrderField = "fileCreatedAt";
     const response = await this.client.metadataSearch({
       size: args.limit,
       cursor: args.cursor,
       filter,
-      orderBy: { field, direction: args.sort === "oldest" ? "asc" : "desc" },
+      orderBy: ORDERS[args.sort ?? "newest"],
       withExif: true,
       withPeople: true,
     });
     const page = response.assets;
+    const sized = args.sort === "largest";
     return {
-      photos: page.items.map((asset) => this.summarize(asset)),
+      photos: page.items.map((asset) => ({
+        ...this.summarize(asset),
+        ...(sized ? fileSize(asset) : {}),
+      })),
       count: page.count,
       ...(await totalFor(page)),
       nextCursor: page.nextCursor || null,
@@ -751,7 +781,7 @@ export class PhotoLibrary {
       ...(camera ? { camera } : {}),
       ...(exif.lensModel ? { lens: exif.lensModel } : {}),
       ...(width && height ? { dimensions: `${width}x${height}` } : {}),
-      ...(exif.fileSizeInByte ? { fileSizeBytes: exif.fileSizeInByte } : {}),
+      ...fileSize(asset),
       ...(asset.originalMimeType ? { mimeType: asset.originalMimeType } : {}),
       ...(asset.originalPath ? { path: asset.originalPath } : {}),
       ...(typeof exif.rating === "number" ? { rating: exif.rating } : {}),
@@ -828,6 +858,26 @@ export class PhotoLibrary {
       );
     }
     return photos;
+  }
+
+  /** Frames of one video in one image: spread over it or over a part of it, or a single moment. */
+  async viewVideo(
+    id: string,
+    moments: VideoMoments = {},
+    limitMs = VIEW_VIDEOS_MS,
+  ): Promise<{ video: PhotoSummary; frames: VideoFrames }> {
+    if (!isUuid(id)) throw new InputError(`"${id}" is not a video id (a UUID from a search).`);
+    const signal = deadline(limitMs);
+    const asset = await this.client.until(signal).getAsset(id);
+    return {
+      video: this.summarize(asset),
+      frames: await videoFrames(this.client, asset, moments, this.ffmpeg, signal),
+    };
+  }
+
+  /** Small frames of several videos, one image each. What cannot be read is reported in its place. */
+  viewVideos(ids: string[], limitMs = VIEW_VIDEOS_MS): Promise<ViewedVideo[]> {
+    return severalVideos(this.client, ids, this.ffmpeg, deadline(limitMs));
   }
 
   // ----- browsing -----------------------------------------------------------
@@ -1272,6 +1322,7 @@ export class PhotoLibrary {
       ...(asset.type === "VIDEO" && asset.duration
         ? { durationSeconds: Math.round(asset.duration / 1000) }
         : {}),
+      ...(asset.type === "VIDEO" ? fileSize(asset) : {}),
       url: `${this.options.publicUrl}/photos/${asset.id}`,
     };
   }
@@ -1332,6 +1383,10 @@ class SideLookups {
       clearInterval(ticker);
     }
   }
+}
+
+function fileSize({ exifInfo }: Asset): { fileSizeBytes?: number } {
+  return exifInfo?.fileSizeInByte ? { fileSizeBytes: exifInfo.fileSizeInByte } : {};
 }
 
 function onlyNotFound<T>(fallback: T): (err: unknown) => T {
@@ -1448,21 +1503,4 @@ function placeHint(kind: PlaceKind, known: string[], where = ""): string {
   return kind === "country"
     ? " Call list_places to see the countries."
     : " Call list_places with a country to see its states and cities.";
-}
-
-async function mapLimit<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index]);
-    }
-  });
-  await Promise.all(workers);
-  return results;
 }

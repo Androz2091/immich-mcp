@@ -26,6 +26,10 @@ Run all four before pushing.
   filters on, turns dates into instants (`dates.ts`), runs the searches and shapes results into
   `PhotoSummary`. It caches the album and place lists for five minutes, so an instance must never
   serve two different API keys.
+- `src/library/videos.ts` — the same for looking into videos: which moments, how large, what to do
+  with one that cannot be read. `src/video/` is what it is built on: running ffmpeg (`ffmpeg.ts`),
+  lending it the video without the API key (`source.ts`), times (`times.ts`), and the sheet of
+  frames (`picture.ts`).
 - `src/library/trash.ts` and `albums.ts` — look up the photos an upkeep tool was given
   (`changes.ts`), then change those they can and report the rest.
 - `src/tools/` — the `ToolDef[]` (`index.ts`), the opt-in tools that change the library
@@ -67,6 +71,9 @@ Run all four before pushing.
   misspelled or outdated argument is refused instead of silently dropping a filter.
 - Inputs are hand-written JSON Schema (validated by the SDK before the handler runs); outputs are
   valibot schemas the SDK enforces. Every parameter and output field is camelCase (tested).
+- **ffmpeg reads files that anyone may have made.** It gets no environment, no key, and only the
+  protocols and file formats in `videos.ts`: a playlist among them would let a "video" make this
+  server call other addresses.
 - **Sign-in stores nothing.** A password is used for one Immich login to create an API key
   (`immichLogin.ts`), then dropped: never stored, logged, echoed back or put in a token. Keys,
   created or pasted, may only read (and use the upkeep tools, where those are on) and travel only
@@ -85,6 +92,8 @@ Run all four before pushing.
 
 - `src/__tests__/fakeImmich.ts` is an in-process Immich behind a `fetch` function. Tests run the
   real client and library against it, so request bodies and query strings are asserted as sent.
+- `videos.test.ts` makes its own videos with the installed ffmpeg. Without one those tests are
+  skipped, except in CI, which installs it.
 - `roundtrip.test.ts` drives a real `@modelcontextprotocol/client` against the shipped
   `createServer` on both protocol eras in memory, and over real Streamable HTTP.
 - `vitest.setup.ts` clears `IMMICH_*` from the environment so a developer's real key never

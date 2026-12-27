@@ -15,6 +15,7 @@ export const photoSummarySchema = v.object({
   people: v.optional(v.array(v.string())),
   isFavorite: v.boolean(),
   durationSeconds: v.optional(v.number()),
+  fileSizeBytes: v.optional(v.number()),
   url: v.string(),
 });
 
@@ -108,7 +109,6 @@ export const photoDetailSchema = v.object({
   camera: v.optional(v.string()),
   lens: v.optional(v.string()),
   dimensions: v.optional(v.string()),
-  fileSizeBytes: v.optional(v.number()),
   mimeType: v.optional(v.string()),
   path: v.optional(v.string()),
   rating: v.optional(v.number()),

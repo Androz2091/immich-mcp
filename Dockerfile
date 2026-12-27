@@ -19,8 +19,8 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev --no-fund --no-audit
 
-# The runtime stage is built per target platform. It only copies files, so
-# nothing in it executes under emulation either.
+# The runtime stage is built per target platform. Installing ffmpeg is the only
+# thing in it that executes under emulation, and that is apk, not Node.
 FROM node:22-alpine
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="immich-mcp" \
@@ -28,6 +28,9 @@ LABEL org.opencontainers.image.title="immich-mcp" \
       org.opencontainers.image.source="https://github.com/miguelarios/immich-mcp" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}"
+
+# Reads the frames of videos for view_video and view_videos.
+RUN apk add --no-cache ffmpeg
 
 WORKDIR /app
 COPY --from=build /app/package.json ./package.json
