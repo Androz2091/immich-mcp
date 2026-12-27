@@ -28,6 +28,9 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
+      # The tests read frames of videos they make themselves.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck

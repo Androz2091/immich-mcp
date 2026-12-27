@@ -181,6 +181,23 @@ export class ImmichClient {
     return { mimeType, data };
   }
 
+  // ----- videos -------------------------------------------------------------
+
+  /**
+   * A video as Immich plays it: the copy it transcoded, else the original. `range` is an HTTP
+   * Range header, to read a part of it. The answer is not read yet: that is up to the caller.
+   */
+  playVideo(id: string, range?: string): Promise<Response> {
+    return this.request(
+      "GET",
+      `/assets/${encodeURIComponent(id)}/video/playback`,
+      undefined,
+      "video/*",
+      // Compressed on the way, the ranges and lengths would not be those of the file.
+      { "accept-encoding": "identity", ...(range ? { range } : {}) },
+    );
+  }
+
   private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
     const response = await this.request(method, path, body, "application/json");
     // Read apart from parsing: a connection can also drop halfway through the body.
@@ -195,6 +212,7 @@ export class ImmichClient {
     path: string,
     body: unknown,
     accept: string,
+    headers: Record<string, string> = {},
   ): Promise<Response> {
     const url = `${this.config.baseUrl}/api${path}`;
     let response: Response;
@@ -202,6 +220,7 @@ export class ImmichClient {
       response = await this.fetchImpl(url, {
         method,
         headers: {
+          ...headers,
           "x-api-key": this.config.apiKey,
           accept,
           ...(body === undefined ? {} : { "content-type": "application/json" }),

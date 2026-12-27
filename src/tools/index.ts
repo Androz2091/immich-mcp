@@ -1,4 +1,12 @@
-import { type CommonFilters, MAX_VIEW_PHOTOS, type PhotoLibrary } from "../library/PhotoLibrary.js";
+import type { ImageBytes } from "../immich/types.js";
+import {
+  type CommonFilters,
+  MAX_VIEW_PHOTOS,
+  type PhotoLibrary,
+  type PhotoSummary,
+  type SortOrder,
+} from "../library/PhotoLibrary.js";
+import { MAX_VIEW_VIDEOS, type VideoFrames, type VideoMoments } from "../library/videos.js";
 import {
   type CallToolResult,
   READ_ONLY,
@@ -6,6 +14,7 @@ import {
   structured,
   toolError,
 } from "../mcp/tools.js";
+import { TIME_PATTERN } from "../video/times.js";
 import {
   albumsResultSchema,
   camerasResultSchema,
@@ -135,6 +144,11 @@ const PHOTO_ID = {
   description: "Photo id from a search result.",
 } as const;
 
+const VIDEO_ID = { ...PHOTO_ID, description: "Id of a video from a search result." } as const;
+
+const VIDEO_TIME = (description: string) =>
+  ({ type: "string", pattern: TIME_PATTERN, description }) as const;
+
 type Filters = CommonFilters;
 
 type ContextArgs = Filters & { query: string; limit?: number };
@@ -145,11 +159,12 @@ type MetadataArgs = Filters & {
   description?: string;
   limit?: number;
   cursor?: string;
-  sort?: "newest" | "oldest";
+  sort?: SortOrder;
 };
 type PhotoArgs = { id: string; includeText?: boolean };
 type ViewArgs = { id: string; size?: "thumbnail" | "preview" };
 type ViewManyArgs = { ids: string[] };
+type ViewVideoArgs = VideoMoments & { id: string };
 type PeopleArgs = { name?: string; limit?: number; page?: number };
 type PlaceArgs = { country?: string; state?: string; name?: string; limit?: number };
 type AlbumArgs = { name?: string; limit?: number };
@@ -163,6 +178,28 @@ type DateCountArgs = {
   favoritesOnly?: boolean;
   taken?: { from?: string; to?: string };
 };
+
+const imageContent = (image: ImageBytes) => ({
+  type: "image" as const,
+  data: Buffer.from(image.data).toString("base64"),
+  mimeType: image.mimeType,
+});
+
+/** The line under a photo or video: what it is called, when, where and who. */
+const caption = (photo: PhotoSummary) =>
+  [photo.fileName, photo.takenAt, photo.location, photo.people?.join(", ")]
+    .filter(Boolean)
+    .join(" · ");
+
+/** The frames a sheet lacks, and whether that says something about the video. */
+const lacking = ({ late, unreadable }: VideoFrames) =>
+  [
+    late.length > 0 && ` Not read in time, ask for them again: ${late.join(", ")}.`,
+    unreadable.length > 0 &&
+      ` No picture can be read at ${unreadable.join(", ")}: the file may be incomplete or damaged.`,
+  ]
+    .filter(Boolean)
+    .join("");
 
 export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
   {
@@ -263,7 +300,8 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "Use it when the user names facts and describes nothing to see: " +
       '"every photo of Ada from June 2024", "videos taken in Cancún", "my 5-star photos", "everything still untagged", ' +
       '"IMG_1234", "what is in the 2019/Japan folder", or to browse a date range. ' +
-      "It returns everything that matches, newest first unless sort is oldest, paged with cursor; nothing is ranked. " +
+      "It returns everything that matches, newest first unless sort says otherwise, paged with cursor; nothing is " +
+      'ranked. For "what takes the most space", sort by largest: each result then has its fileSizeBytes. ' +
       'total is how many match in all, so for "how many photos of Ada" pass limit 1 and read it, never page to count; ' +
       "if totalNote is present, total is only a minimum: say so. " +
       "All arguments are optional, but give at least one. " +
@@ -293,7 +331,11 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
             'Part of the description (caption) typed on the photo in Immich, e.g. "birthday". Not text that appears in the image.',
         },
         ...FILTER_PROPS,
-        sort: { type: "string", enum: ["newest", "oldest"], description: "Default newest." },
+        sort: {
+          type: "string",
+          enum: ["newest", "oldest", "largest"],
+          description: "Default newest. largest is by file size, biggest first.",
+        },
         limit: LIMIT(100, 25),
         cursor: { type: "string", minLength: 1, description: "nextCursor from the previous page." },
       },
@@ -341,7 +383,7 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     title: "View Photo",
     description:
       "Return the image itself so you can look at it: to check a search result is what the user meant, describe it, " +
-      "or read something OCR missed. For a video this is its poster frame. " +
+      "or read something OCR missed. For a video this is its poster frame; view_video shows what happens in it. " +
       'size "preview" (default, ~1440px) shows detail; "thumbnail" (~250px) is cheap for a quick look. ' +
       "To pick among several photos, use view_photos: one call instead of one each.",
     annotations: READ_ONLY,
@@ -357,18 +399,8 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     handler: async (args: ViewArgs, library) => {
       try {
         const { photo, image } = await library.viewPhoto(args.id, args.size ?? "preview");
-        const caption = [photo.fileName, photo.takenAt, photo.location, photo.people?.join(", ")]
-          .filter(Boolean)
-          .join(" · ");
         return {
-          content: [
-            {
-              type: "image",
-              data: Buffer.from(image.data).toString("base64"),
-              mimeType: image.mimeType,
-            },
-            { type: "text", text: `${caption}\n${photo.url}` },
-          ],
+          content: [imageContent(image), { type: "text", text: `${caption(photo)}\n${photo.url}` }],
         };
       } catch (err) {
         return toolError(err);
@@ -380,7 +412,8 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     title: "View Several Photos",
     description:
       "Look at up to 25 photos in one call, as small thumbnails (~250px), each labelled with its id: to pick the " +
-      "right one among search results, or to drop the ones that do not fit. For a video this is its poster frame. " +
+      "right one among search results, or to drop the ones that do not fit. For a video this is its poster frame " +
+      "(view_videos shows more). " +
       "A photo that cannot be shown is listed at the end with the reason; the others are still returned. " +
       "Then use view_photo on the one or two that matter, for detail or to read text.",
     annotations: READ_ONLY,
@@ -407,13 +440,103 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
             missing.push(`${photo.id}: ${photo.missing}`);
             continue;
           }
-          content.push(
-            { type: "text", text: `${photo.id}:` },
+          content.push({ type: "text", text: `${photo.id}:` }, imageContent(photo.image));
+        }
+        if (missing.length > 0) {
+          content.push({ type: "text", text: `Not shown:\n${missing.join("\n")}` });
+        }
+        return { content };
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  },
+  {
+    name: "view_video",
+    title: "View Video",
+    description:
+      "See what happens in a video: up to nine frames spread evenly over it, in one image, each marked " +
+      "with its time. Then look closer where it matters: from and to spread the frames over that part only, and at " +
+      "shows a single moment large, to read a sign or make out a detail. What happens between two frames is not " +
+      "shown, and there is no sound: do not claim to know what is said, played or heard. " +
+      "To sort or compare several videos, start with view_videos.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: VIDEO_ID,
+        from: VIDEO_TIME(
+          'Start of the part to look at, as marked on the frames ("0:20", "1:02:30") or in seconds. Default the start.',
+        ),
+        to: VIDEO_TIME("End of the part to look at. Default the end."),
+        at: VIDEO_TIME('One moment to see large, e.g. "0:27". Not with from or to.'),
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    handler: async ({ id, ...moments }: ViewVideoArgs, library) => {
+      try {
+        const { video, frames } = await library.viewVideo(id, moments);
+        const which =
+          frames.times.length > 1
+            ? `Frames at ${frames.times.join(", ")}, from left to right and top to bottom`
+            : `The frame at ${frames.times[0]}`;
+        const length = frames.length
+          ? `, of a video that lasts ${frames.length}.`
+          : ". Immich does not know how long this video lasts: give from and to to see more of it.";
+        return {
+          content: [
+            imageContent(frames.image),
             {
-              type: "image",
-              data: Buffer.from(photo.image.data).toString("base64"),
-              mimeType: photo.image.mimeType,
+              type: "text",
+              text: `${caption(video)}\n${which}${length}${lacking(frames)}\n${video.url}`,
             },
+          ],
+        };
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  },
+  {
+    name: "view_videos",
+    title: "View Several Videos",
+    description:
+      "Look into up to 10 videos in one call: for each, after its id, one image with up to nine small frames " +
+      "spread evenly over it and marked with their time. Use it to find the right video, " +
+      "or to sort them: which are blurry, taken by accident, or nearly the same. " +
+      "Nine frames of a long video miss most of it, and there is no sound, so say what you could not judge and use " +
+      "view_video to look closer before suggesting to delete one. " +
+      "A video that cannot be shown is listed at the end with the reason; the others are still returned.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        ids: {
+          type: "array",
+          items: VIDEO_ID,
+          minItems: 1,
+          maxItems: MAX_VIEW_VIDEOS,
+          description: "Ids of videos from search results, in the order to show them.",
+        },
+      },
+      required: ["ids"],
+      additionalProperties: false,
+    },
+    handler: async (args: ViewManyArgs, library) => {
+      try {
+        const content: CallToolResult["content"] = [];
+        const missing: string[] = [];
+        for (const video of await library.viewVideos(args.ids)) {
+          if ("reason" in video) {
+            missing.push(`${video.id}: ${video.reason}`);
+            continue;
+          }
+          const { frames } = video;
+          const length = frames.length ? ` (lasts ${frames.length})` : "";
+          content.push(
+            { type: "text", text: `${video.id}${length}:${lacking(frames)}` },
+            imageContent(frames.image),
           );
         }
         if (missing.length > 0) {

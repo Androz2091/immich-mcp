@@ -174,10 +174,18 @@ jobs:
           TOOLS=$(curl -fsS "${H[@]}" -H "mcp-session-id: $SID" -H 'mcp-protocol-version: 2025-06-18' \
             http://127.0.0.1:3000/mcp -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
           echo "$TOOLS" | grep -o '"name":"[a-z_]*"' | sort -u
-          for tool in search_photos search_photo_text search_photo_metadata get_photo view_photo list_people list_albums; do
+          for tool in search_photos search_photo_text search_photo_metadata get_photo view_photo view_video view_videos list_people list_albums; do
             echo "$TOOLS" | grep -q "\"name\":\"$tool\"" || { echo "::error::tools/list is missing $tool"; exit 1; }
           done
           echo "healthy, running as node, serving every tool"
+
+      # The ffmpeg here is not the one the tests ran with on the runner.
+      - name: Reads videos with the ffmpeg it ships
+        run: |
+          docker run --rm --user root --entrypoint sh -e CI=true -e NODE_ENV=development \
+            -v "$PWD:/repo:ro" smoke:immich-mcp -c '
+              cp -r /repo /tmp/repo && cd /tmp/repo && npm ci --no-fund --no-audit &&
+              npx vitest run src/__tests__/videos.test.ts'
 
       - name: Refuses to start without configuration
         run: |
