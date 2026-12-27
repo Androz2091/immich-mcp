@@ -207,9 +207,9 @@ function named({ album, unclear }: AlbumChoice): string {
     ? "the album without a name"
     : `the album ${quoted(album.albumName)}`;
   if (!unclear) return name;
-  const days = [album.startDate, album.endDate].map((date) => date?.slice(0, 10));
-  const dates = days[0] && days[1] ? `, ${days[0]} to ${days[1]}` : "";
-  return `${name} (${plural(album.assetCount, "photo")}${dates})`;
+  const days = new Set([album.startDate, album.endDate].map((date) => date?.slice(0, 10)));
+  const dates = [...days].filter(Boolean).join(" to ");
+  return `${name} (${plural(album.assetCount, "photo")}${dates && `, ${dates}`})`;
 }
 
 /**

@@ -275,6 +275,7 @@ describe("which album", () => {
       endDate: "2023-12-25T00:00Z",
     });
     const unnamed = [" ", "\u3164"].map((name) => addAlbum(fake, name, ids));
+    Object.assign(unnamed[1], { startDate: "2024-06-15T08:00Z", endDate: "2024-06-15T21:00Z" });
     for (const album of [...twins, ...unnamed]) {
       await call(client, "remove_photos_from_album", { album: album.id, ids });
     }
@@ -282,7 +283,7 @@ describe("which album", () => {
       'the album "Noël" (2 photos)',
       'the album "noel" (3 photos, 2023-12-24 to 2023-12-25)',
       "the album without a name (2 photos)",
-      "the album without a name (2 photos)",
+      "the album without a name (2 photos, 2024-06-15)",
     ]);
   });
 
