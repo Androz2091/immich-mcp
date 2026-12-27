@@ -1,6 +1,7 @@
 import { ImmichMcpError, InputError, NotFoundError } from "../errors.js";
 import type {
   Album,
+  AlbumAssetResult,
   ApiKeyInfo,
   Asset,
   ImageBytes,
@@ -28,10 +29,10 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
  * A thin, typed client over the Immich REST API.
  *
  * It holds no state beyond configuration, so one instance is shared by every
- * MCP session. All calls are reads (GETs and the search POSTs) except the two
- * under "changes", which only the opt-in upkeep tools make. Neither can delete
- * for good, and the calls that could (`force`, emptying the trash) are not here
- * on purpose, since the permission they need is the same one.
+ * MCP session. All calls are reads (GETs and the search POSTs) except those
+ * under "changes", which only the opt-in upkeep tools make. None can delete a
+ * photo for good, and the calls that could (`force`, emptying the trash) are not
+ * here on purpose, since the permission they need is the one for the trash.
  */
 export interface ImmichClientConfig {
   baseUrl: string;
@@ -92,6 +93,11 @@ export class ImmichClient {
 
   listAlbums(): Promise<Album[]> {
     return this.json("GET", "/albums");
+  }
+
+  /** Only those the user made, not those others share. */
+  listOwnAlbums(): Promise<Album[]> {
+    return this.json("GET", "/albums?isOwned=true");
   }
 
   /** Named people whose name matches; Immich matches accent- and case-insensitively. */
@@ -174,6 +180,26 @@ export class ImmichClient {
   /** Takes assets back out of the trash. Needs `asset.delete`; refuses as `trashAssets` does. */
   async restoreAssets(ids: string[]): Promise<void> {
     await this.request("POST", "/trash/restore/assets", { ids }, "application/json");
+  }
+
+  /** Makes an album with these photos in it, leaving out any it refuses. Needs `album.create`. */
+  createAlbum(albumName: string, assetIds: string[]): Promise<Album> {
+    return this.json("POST", "/albums", { albumName, assetIds });
+  }
+
+  /** Needs `album.update`. */
+  renameAlbum(id: string, albumName: string): Promise<Album> {
+    return this.json("PATCH", `/albums/${encodeURIComponent(id)}`, { albumName });
+  }
+
+  /** Puts photos in an album. Needs `albumAsset.create`. */
+  addToAlbum(id: string, ids: string[]): Promise<AlbumAssetResult[]> {
+    return this.json("PUT", `/albums/${encodeURIComponent(id)}/assets`, { ids });
+  }
+
+  /** Takes photos out of an album; they stay in the library. Needs `albumAsset.delete`. */
+  removeFromAlbum(id: string, ids: string[]): Promise<AlbumAssetResult[]> {
+    return this.json("DELETE", `/albums/${encodeURIComponent(id)}/assets`, { ids });
   }
 
   // ----- images -------------------------------------------------------------

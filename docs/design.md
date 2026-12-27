@@ -37,7 +37,7 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
   a call the model has to learn to chain; none serves retrieval that the three searches don't.
   Add one only when a real request needs it.
 - **Write tools** (favorite, tag, add to album). Out of scope for retrieval; they need confirmation
-  design first. That design came with the first of them: see "upkeep tools" at the end.
+  design first. That design came with the first of them: see "upkeep tools" and "albums" at the end.
 - **Depending on `@miguelarios/pim-core`** for the transport. Its `/mcp` subpath is the right code,
   but the package is PIM-namespaced (`PIM_MCP_*` env, `PimError` codes) and pulls ical/timezone
   dependencies. Vendored instead, with a pointer back to upstream.
@@ -580,7 +580,7 @@ after 30 s, and one dropped connection or 500 failed it at once.
 
 Going through a month of photos with an agent ends in a list of what to delete, which the user then
 had to find and select again in Immich. Upkeep tools change the library. They are opt-in;
-`trash_photos` and `restore_photos` are the first two.
+`trash_photos` and `restore_photos` are the first two. Those for albums follow below.
 
 ## Decisions
 
@@ -629,3 +629,65 @@ had to find and select again in Immich. Upkeep tools change the library. They ar
   looked at.
 - **Trusting the client's own approval prompt.** Many offer "always allow", and it shows a list of
   ids, not what they are.
+
+# Design: albums
+
+An agent can find the photos of a trip, but the user then had to select them again in Immich to put
+them in an album. `create_album`, `add_photos_to_album`, `remove_photos_from_album` and
+`rename_album` are upkeep tools: what is decided above (opt-in, by permission, ids, one question for
+the batch, what was left out is reported) holds for them.
+
+## Decisions
+
+- **Asked when something is taken away, or shown to someone.** Making an album asks nothing: nobody
+  else sees it until the user shares it. Nor does filling or renaming one that only the user has.
+  When other people have the album, or it has a link, the question says how many can see it. Taking
+  photos out always asks, once.
+- **The question says what the album does not show.** Immich tells the other members of an album
+  about new photos. When a photo leaves an album, Immich deletes the comments and likes it got
+  there, and putting it back does not bring them back. How many there are takes a permission of its
+  own to know, so it says "any", and only where the album has other members: elsewhere Immich hides
+  them.
+- **The question names the album.** The user cannot answer without it, so it is the one text from
+  the library in a question. Whoever shares an album chose its name, so it is quoted on one line,
+  cut at 100 characters, without what cannot be seen, and with `'` for the marks that could pass for
+  the end of the quotation. A name given here loses what cannot be seen too, and is no longer than
+  that, so the user sees what is sent. Where two albums share a name, or one has none, the question
+  adds how many photos it holds and from when.
+- **The album is named in full, or by id.** The searches accept part of a name, since a wrong guess
+  only finds other photos. A change to an album nobody meant is worse, so there a near name fails
+  with the close matches. Case and accents still make no difference, but only the accents of Latin,
+  Greek and Cyrillic letters: elsewhere, dropping such a sign makes another word.
+- **No two albums with one name.** Immich allows it, but every tool here takes albums by name. It
+  also keeps a `create_album` that is tried again after a lost answer from making a second album,
+  unless Immich is still busy making the first. Changes to the albums wait for each other, and the
+  name is checked again right before the album is made or renamed, so two calls at once cannot both
+  take it.
+- **An album is made with its photos in one request,** not empty and then filled, so a lost answer
+  never leaves half of it and one permission is enough. Immich drops the photos it refuses there
+  without a word; when it counts fewer than it was sent, they are looked up and reported.
+- **No change for a call that was given up on.** The signal is checked right before the change is
+  sent, since nobody would learn that it was made.
+- **`notInAlbum` on every search.** To sort what is left, an agent has to find it first. It is
+  Immich's own "Not in any album" (`hasAlbums` in its `filter`), and counts the albums of other
+  people too. It only reads, so every key gets it.
+- **Changes start from a fresh list of albums.** The list the searches use may be five minutes old,
+  and is dropped after a change, so that a new album can be used as a filter at once.
+- **Other people's photos can go in an album,** as in Immich, when they are a partner's or in an
+  album the user has. The search finds the latter only when confined to albums, hence a second
+  lookup. The question says how many are not the user's, and at removal that they may not be able to
+  put them back. A key does not say whose it is, but Immich lists the owner of an album first, and
+  can list only the albums the user owns.
+- **Not photos in the trash.** The album does not show them. Added there, they would appear only
+  once restored, and the count would seem wrong. Taken out, they would not be back in it once
+  restored. They come back under `skipped`.
+- **What it does not tell beforehand: an album the user may only look at.** Immich refuses the
+  change, after the question.
+
+### Rejected
+
+- **Deleting an album.** Nothing brings it back, and it is two clicks in Immich.
+- **Sharing one, or changing who has it.** It gives people access, which should not be one misread
+  sentence away.
+- **Tags, favorites, archive, descriptions and dates.** They are written per photo and most cannot
+  be undone here. Each needs its own answer to what is asked and how it is undone.

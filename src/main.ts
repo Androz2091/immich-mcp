@@ -27,7 +27,7 @@ const SEARCH_AND_VIEW =
   "who, where and when";
 export const DESCRIPTION = `${SEARCH_AND_VIEW} (read-only)`;
 /** For a caller who has upkeep tools. */
-export const UPKEEP_DESCRIPTION = `${SEARCH_AND_VIEW}, and move photos to the trash when you ask`;
+export const UPKEEP_DESCRIPTION = `${SEARCH_AND_VIEW}, and tidy it when you ask`;
 export const WEBSITE_URL = "https://github.com/miguelarios/immich-mcp";
 
 /**

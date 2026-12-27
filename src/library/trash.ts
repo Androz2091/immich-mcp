@@ -1,26 +1,17 @@
 import { ImmichMcpError, NotFoundError, toImmichError } from "../errors.js";
 import type { ImmichClient } from "../immich/client.js";
 import type { Asset } from "../immich/types.js";
+import {
+  type Changed,
+  NOT_FOUND,
+  type Skipped,
+  findPhotos,
+  idsOf,
+  outcomeUnknown,
+  skip,
+  split,
+} from "./changes.js";
 
-/** Most photos one call changes. The user is asked once per call, so a whole tidy-up should fit. */
-export const MAX_UPKEEP_PHOTOS = 500;
-
-/**
- * Photos asked for in one lookup. Each is a branch of Immich's query, which nests one level
- * deeper per branch, so a few hundred go in several requests.
- */
-const LOOKUP_SIZE = 100;
-
-/** The only kind of id Immich makes (UUID version 4). It refuses a lookup that has another. */
-const IMMICH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-/** Photos that were left as they were, and why. */
-export interface Skipped {
-  reason: string;
-  ids: string[];
-}
-
-const NOT_FOUND = "Not found: no such photo, or not one this key can see.";
 const NOT_YOURS = "Immich refused: someone else's photo, or it was deleted meanwhile.";
 
 /** What trashing a set of photos would do. */
@@ -48,15 +39,9 @@ export async function planTrash(client: ImmichClient, ids: string[]): Promise<Tr
   const [photos, already] = split(found.photos, (photo) => !photo.isTrashed);
   return {
     photos,
-    skipped: [...found.skipped, ...skip("Already in the trash.", already)],
+    skipped: [...skip(NOT_FOUND, found.missing), ...skip("Already in the trash.", idsOf(already))],
     keptDays: policy.days,
   };
-}
-
-/** What a change did: how many photos it reached, and which it did not. */
-export interface Changed {
-  changed: number;
-  skipped: Skipped[];
 }
 
 export async function trash(client: ImmichClient, plan: TrashPlan): Promise<Changed> {
@@ -71,52 +56,11 @@ export async function restore(client: ImmichClient, ids: string[]): Promise<Chan
   const result = await changePerOwner(trashed, (batch) => client.restoreAssets(batch));
   return {
     changed: result.changed,
-    skipped: [...found.skipped, ...skip("Not in the trash.", others), ...result.skipped],
-  };
-}
-
-/** No answer to a change is not a refusal: Immich may have made it, or still be making it. */
-const outcomeUnknown = (failure: ImmichMcpError) =>
-  failure.retryable
-    ? new ImmichMcpError(
-        failure.code,
-        `${failure.message} The change may have gone through all the same: call again with the same ids to find out, nothing is done twice.`,
-        true,
-      )
-    : failure;
-
-const skip = (reason: string, photos: Asset[]): Skipped[] =>
-  photos.length > 0 ? [{ reason, ids: photos.map((photo) => photo.id) }] : [];
-
-function split<T>(items: T[], test: (item: T) => boolean): [T[], T[]] {
-  return [items.filter(test), items.filter((item) => !test(item))];
-}
-
-/** The photos behind these ids, in the trash or not. The rest are reported as not found. */
-async function findPhotos(
-  client: ImmichClient,
-  ids: string[],
-): Promise<{ photos: Asset[]; skipped: Skipped[] }> {
-  const wanted = [...new Set(ids.map((id) => id.toLowerCase()))];
-  const possible = wanted.filter((id) => IMMICH_ID.test(id));
-  const found = new Map<string, Asset>();
-  for (let i = 0; i < possible.length; i += LOOKUP_SIZE) {
-    const batch = possible.slice(i, i + LOOKUP_SIZE);
-    const { assets } = await client.metadataSearch({
-      size: batch.length,
-      filter: {
-        // What the searches can show. Not the hidden video half of a Live Photo, nor locked photos.
-        visibility: { in: ["timeline", "archive"] },
-        or: batch.map((id) => ({ id: { eq: id } })),
-      },
-    });
-    for (const asset of assets.items) found.set(asset.id, asset);
-  }
-  const missing = wanted.filter((id) => !found.has(id));
-  return {
-    // Only what was asked for, whatever Immich answers.
-    photos: wanted.flatMap((id) => found.get(id) ?? []),
-    skipped: missing.length > 0 ? [{ reason: NOT_FOUND, ids: missing }] : [],
+    skipped: [
+      ...skip(NOT_FOUND, found.missing),
+      ...skip("Not in the trash.", idsOf(others)),
+      ...result.skipped,
+    ],
   };
 }
 
@@ -140,15 +84,15 @@ async function changePerOwner(
   const skipped: Skipped[] = [];
   for (const theirs of byOwner.values()) {
     try {
-      await change(theirs.map((photo) => photo.id));
+      await change(idsOf(theirs));
       changed += theirs.length;
     } catch (err) {
       if (err instanceof NotFoundError) {
-        skipped.push(...skip(NOT_YOURS, theirs));
+        skipped.push(...skip(NOT_YOURS, idsOf(theirs)));
         continue;
       }
       failure = outcomeUnknown(toImmichError(err));
-      skipped.push(...skip(`Failed: ${failure.message}`, theirs));
+      skipped.push(...skip(`Failed: ${failure.message}`, idsOf(theirs)));
     }
   }
   // With nothing changed, a failure is the whole answer. Otherwise it must not hide what was.

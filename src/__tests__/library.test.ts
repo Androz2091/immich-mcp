@@ -439,6 +439,14 @@ describe("buildFilter", () => {
     expect(applied).toEqual({ untagged: true, unrated: true });
   });
 
+  it("filters for photos in no album", async () => {
+    const { library } = setup();
+    const { filter, applied } = await library.buildFilter({ notInAlbum: true });
+    expect(filter).toMatchObject({ hasAlbums: { eq: false } });
+    expect(filter.albumIds).toBeUndefined();
+    expect(applied).toEqual({ notInAlbum: true });
+  });
+
   it("refuses filters that contradict each other", async () => {
     const { library } = setup();
     await expect(library.buildFilter({ untagged: true, tags: ["travel"] })).rejects.toThrow(
@@ -446,6 +454,9 @@ describe("buildFilter", () => {
     );
     await expect(library.buildFilter({ unrated: true, minRating: 3 })).rejects.toThrow(
       "unrated cannot be combined with minRating",
+    );
+    await expect(library.buildFilter({ notInAlbum: true, album: "beach day" })).rejects.toThrow(
+      "notInAlbum cannot be combined with album",
     );
   });
 

@@ -30,10 +30,11 @@ Run all four before pushing.
   with one that cannot be read. `src/video/` is what it is built on: running ffmpeg (`ffmpeg.ts`),
   lending it the video without the API key (`source.ts`), times (`times.ts`), and the sheet of
   frames (`picture.ts`).
-- `src/library/trash.ts` — looks up the photos an upkeep tool was given, then trashes or restores
-  those it can and reports the rest.
+- `src/library/trash.ts` and `albums.ts` — look up the photos an upkeep tool was given
+  (`changes.ts`), then change those they can and report the rest.
 - `src/tools/` — the `ToolDef[]` (`index.ts`), the opt-in tools that change the library
-  (`upkeep.ts`, each with the permission it needs) and valibot output schemas (`schemas.ts`).
+  (`upkeep.ts`, and `albums.ts` for the album ones, each with the permission it needs) and valibot
+  output schemas (`schemas.ts`).
 - `src/mcp/` — the MCP facade (`tools.ts`: `ToolDef`, `registerTools`, `structured`, `fail`,
   `confirmDestructive`) and the
   Streamable HTTP transport (`http.ts`), vendored from `@miguelarios/pim-core`
@@ -53,12 +54,13 @@ Run all four before pushing.
 
 ## Rules
 
-- **Read-only by default.** Only the tools in `src/tools/upkeep.ts` may change the library, and they
-  are listed only with `IMMICH_MCP_UPKEEP=true` and a key that holds their permission. Without
-  either, the tool list is byte for byte the read-only one (tested). A tool that removes something
-  goes through `confirmDestructive`, once per call, and carries `destructiveHint`.
+- **Read-only by default.** Only the tools in `UPKEEP_TOOLS` (`src/tools/upkeep.ts`) may change the
+  library, and they are listed only with `IMMICH_MCP_UPKEEP=true` and a key that holds their
+  permission. Without either, the tool list is byte for byte the read-only one (tested). A tool that
+  removes something goes through `confirmDestructive`, once per call, and carries `destructiveHint`.
+  One that shows something to other people goes through it too.
 - **Never delete for good.** No `force: true`, no emptying the trash: `asset.delete` allows both, so
-  only the code stands in the way.
+  only the code stands in the way. No deleting an album either.
 - **Use Immich's v3.2 `filter` object**, never the deprecated flat search fields
   (`personIds`, `takenAfter`, `page`, `order`…). The two cannot be mixed in one request, and smart
   search has no pagination once `filter` is used.

@@ -23,17 +23,22 @@ anything, and each is annotated `readOnlyHint`.
 
 ### Upkeep tools (opt-in)
 
-With `IMMICH_MCP_UPKEEP=true`, a key that also holds `asset.delete` gets two more tools. Any other
-key sees the list above and nothing else. With sign-in, each person ticks a box on the sign-in page,
-or adds `asset.delete` to their key in Immich and sees the tools within the hour.
+With `IMMICH_MCP_UPKEEP=true`, a key gets the tools below that its permissions allow. Any other key
+sees the list above and nothing else. With sign-in, each person ticks a box on the sign-in page, or
+adds the permissions they want to their key in Immich and sees the tools within the hour.
 
-| Tool | What it changes |
-| --- | --- |
-| `trash_photos` | moves up to 500 photos and videos to Immich's trash, after asking the user once for the whole batch |
-| `restore_photos` | brings them back |
+| Tool | What it changes | Permission | Asks the user |
+| --- | --- | --- | --- |
+| `trash_photos` | moves photos and videos to Immich's trash | `asset.delete` | always |
+| `restore_photos` | brings them back | `asset.delete` | no |
+| `create_album` | makes an album, with photos in it or empty | `album.create` | no: nobody else sees it |
+| `add_photos_to_album` | puts photos in an album | `albumAsset.create` | when others see the album |
+| `remove_photos_from_album` | takes them out; the library keeps them | `albumAsset.delete` | always |
+| `rename_album` | gives an album another name | `album.update` | when others see the album |
 
-Nothing is ever deleted for good: Immich empties its own trash, after 30 days by default. Read
-[what these tools risk](#upkeep-tools) before turning them on.
+One call takes up to 500 photos and asks once for all of them. No photo is ever deleted for good:
+Immich empties its own trash, after 30 days by default. Read [what these tools risk](#upkeep-tools)
+before turning them on.
 
 ## Why it is more than an API wrapper
 
@@ -44,7 +49,7 @@ Nothing is ever deleted for good: Immich empties its own trash, after 30 days by
   under `applied`.
 - **The same filters on every search**, grouped like Immich's own filter panel:
   `people`, `place {city, state, country}`, `taken {from, to, everyYear}`, `camera {make, model, lens}`,
-  `album`, `tags` / `untagged`, `minRating` / `unrated`, `mediaType`, `favoritesOnly`,
+  `album` / `notInAlbum`, `tags` / `untagged`, `minRating` / `unrated`, `mediaType`, `favoritesOnly`,
   `includeArchived`. An argument a tool does not have is refused, never silently ignored.
 - **The same days of every year in one search**: `taken: {everyYear: "12-25"}` is every Christmas.
   It also takes a month (`"07"`) or a range (`"12-24..01-02"`); `from` and `to` limit the years.
@@ -70,7 +75,8 @@ Nothing is ever deleted for good: Immich empties its own trash, after 30 days by
   `person.read` and `album.read`, plus `tag.read` for the tag filters and `list_tags`, and
   `asset.statistics` for how many photos a search matches in all. Keys made by signing in get
   all six; an older connection gets the missing ones by reconnecting.
-- For the upkeep tools, `asset.delete` as well, and Immich's trash turned on (it is by default).
+- For the upkeep tools, [their permissions](#upkeep-tools-opt-in) as well, and Immich's trash turned
+  on to move photos there (it is by default).
 
 - `ffmpeg`, to look into videos. The container image has it; from source, install it yourself.
   Everything else works without it.
@@ -163,8 +169,8 @@ Other clients: `{"type": "http", "url": "http://127.0.0.1:3000/mcp"}`.
 | `IMMICH_MCP_SECRET` | required with `oauth` | 32+ characters; seals client ids and tokens. Changing it signs everyone out |
 | `IMMICH_MCP_OAUTH_REDIRECT_URIS` | none | Extra redirect URIs to admit, comma-separated |
 | `IMMICH_MCP_PASSWORD_SIGN_IN` | `true` | `false` removes the email-and-password form, leaving paste-a-key |
-| `IMMICH_MCP_UPKEEP` | `false` | `true` offers the [upkeep tools](#upkeep-tools-opt-in) to keys that hold `asset.delete` |
-| `IMMICH_MCP_CONFIRM` | on | `off` lets the upkeep tools change photos without asking the user first |
+| `IMMICH_MCP_UPKEEP` | `false` | `true` offers the [upkeep tools](#upkeep-tools-opt-in) to keys that hold their permissions |
+| `IMMICH_MCP_CONFIRM` | on | `off` lets the upkeep tools change the library without asking the user first |
 
 ## Security
 
@@ -189,7 +195,7 @@ answers only a valid token:
   Immich). Anyone who knows an email can trigger that wait; pasting a key still works meanwhile.
 - **Or no password at all.** The page also accepts a pasted API key, and
   `IMMICH_MCP_PASSWORD_SIGN_IN=false` leaves that as the only way in. A pasted key that can do
-  more than read is refused (`asset.delete` is accepted where upkeep is on), as is one missing
+  more than read is refused (what the upkeep tools need is accepted where they are on), as is one missing
   `asset.read`, `asset.view`, `person.read` or `album.read`.
 - **Only known clients can connect.** Redirect URIs are limited to Claude's callbacks, loopback
   (desktop and CLI clients) and `IMMICH_MCP_OAUTH_REDIRECT_URIS`. Otherwise anyone could register
@@ -215,18 +221,22 @@ answers only a valid token:
 default. An agent can be misled by what it reads: text in a photo or a file name can ask it to
 delete things. What stands against that:
 
-- **The user is asked first.** The question is written by this server from what Immich says about
-  the photos (how many, from when, how many favorites), not by the agent, and quotes no file name or
-  other text from the library. A yes counts only for that question: if the photos changed meanwhile,
-  it is asked again. An app that cannot show it gets an error, and nothing changes.
-  `IMMICH_MCP_CONFIRM=off` skips the question.
+- **The user is asked first,** except where nothing is lost and nobody else sees the result. The
+  question is written by this server from what Immich says about the photos (how many, from when, how
+  many favorites), not by the agent, and quotes no text from the library but the name of an album. A
+  yes counts only for that question: if the photos changed meanwhile, it is asked again. An app that
+  cannot show it gets an error, and nothing changes. `IMMICH_MCP_CONFIRM=off` skips the question.
 - **Photos only go to the trash,** and can be restored until Immich empties it. If the trash is off,
   or keeps photos for 0 days, `trash_photos` refuses.
+- **Albums can be filled, emptied and renamed, not deleted or shared.** An album only points at
+  photos, so none is lost. But adding to a shared album shows the photos to everyone who has it, and
+  Immich notifies them. Taking photos out of one deletes the comments and likes they got there, for
+  good. The question says so.
 - **The key itself could do more.** Immich has no permission for the trash alone: `asset.delete`
   also allows deleting for good. This server never makes that call, but anyone who gets the key can.
   Without sign-in, whoever reaches the port can use these tools with your key.
 
-To take it back, remove `asset.delete` from the key in Immich. Immich refuses at once, and the tools
+To take it back, remove the permission from the key in Immich. Immich refuses at once, and the tools
 leave the list within the hour, or when the app reconnects if it keeps one connection open.
 
 ## Protocol

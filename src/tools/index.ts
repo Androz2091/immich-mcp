@@ -94,6 +94,10 @@ const FILTER_PROPS = {
     },
   },
   album: NAME("Only photos in this album (name or id). Names: list_albums."),
+  notInAlbum: {
+    type: "boolean",
+    description: "Only photos that are in no album yet. Default false. Not with album.",
+  },
   tags: {
     type: "array",
     items: { type: "string", minLength: 1 },
@@ -298,7 +302,7 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "List photos by FACTS about them rather than by how they look: who is in them, where and when they were taken, " +
       "with which camera, album, tags, star rating, file name, folder, or the description typed on them in Immich. " +
       "Use it when the user names facts and describes nothing to see: " +
-      '"every photo of Ada from June 2024", "videos taken in Cancún", "my 5-star photos", "everything still untagged", ' +
+      '"every photo of Ada from June 2024", "videos taken in Cancún", "my 5-star photos", "everything still untagged" or in no album, ' +
       '"IMG_1234", "what is in the 2019/Japan folder", or to browse a date range. ' +
       "It returns everything that matches, newest first unless sort says otherwise, paged with cursor; nothing is " +
       'ranked. For "what takes the most space", sort by largest: each result then has its fileSizeBytes. ' +

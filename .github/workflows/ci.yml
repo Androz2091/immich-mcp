@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # live: what the image of this fork is built from.
+    branches: [main, live]
 
 permissions:
   contents: read

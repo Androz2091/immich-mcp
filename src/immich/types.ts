@@ -108,7 +108,20 @@ export interface Album {
   assetCount: number;
   startDate?: string | null;
   endDate?: string | null;
+  /** Someone else has it too, or it has a link. */
   shared: boolean;
+  /** Everyone who has it: the owner, then the user if that is someone else, then the others. */
+  albumUsers?: { role: string; user: { id: string } }[];
+  /** It has a link that opens it for anyone. */
+  hasSharedLink?: boolean;
+}
+
+/** What became of one photo in a change to an album. */
+export interface AlbumAssetResult {
+  id: string;
+  success: boolean;
+  /** Why it was left out: `duplicate`, `not_found`, `no_permission`… */
+  error?: string;
 }
 
 export interface PeoplePage {
@@ -173,6 +186,7 @@ export interface SearchFilter {
   visibility?: { in: AssetVisibility[] };
   isFavorite?: { eq: boolean };
   hasTags?: { eq: boolean };
+  hasAlbums?: { eq: boolean };
   city?: { in: string[] };
   state?: { in: string[] };
   country?: { in: string[] };

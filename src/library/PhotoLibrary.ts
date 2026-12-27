@@ -17,11 +17,26 @@ import type {
   ThumbnailSize,
 } from "../immich/types.js";
 import { type Ffmpeg, runFfmpeg } from "../video/ffmpeg.js";
+import {
+  type AlbumChoice,
+  type AlbumPhotos,
+  type AlbumPlan,
+  addToAlbum,
+  albumToChange,
+  createAlbum,
+  freeName,
+  planAddition,
+  planRemoval,
+  removeFromAlbum,
+  renameAlbum,
+  userOf,
+} from "./albums.js";
+import type { Skipped } from "./changes.js";
 import { takenRange, wallClock } from "./dates.js";
 import { mapLimit } from "./mapLimit.js";
 import { countPhotosByTag, tagCountNote } from "./tagCounts.js";
 import { containsPattern, fold, isUuid } from "./text.js";
-import { type Skipped, type TrashPlan, planTrash, restore, trash } from "./trash.js";
+import { type TrashPlan, planTrash, restore, trash } from "./trash.js";
 import {
   VIEW_VIDEOS_MS,
   type VideoFrames,
@@ -39,6 +54,8 @@ export interface CommonFilters {
   people?: string[];
   /** Album name or id. */
   album?: string;
+  /** Only photos in no album at all. */
+  notInAlbum?: boolean;
   /** Where it was taken. */
   place?: { city?: string; state?: string; country?: string };
   /** When it was taken: calendar periods or timestamps, both ends inclusive. */
@@ -95,6 +112,7 @@ export type ViewedPhoto = { id: string; image: ImageBytes } | { id: string; miss
 export interface AppliedFilters {
   people?: { id: string; name: string }[];
   album?: { id: string; name: string };
+  notInAlbum?: boolean;
   city?: string;
   state?: string;
   country?: string;
@@ -478,6 +496,9 @@ export class PhotoLibrary {
     if (filters.unrated && filters.minRating !== undefined) {
       throw new InputError("unrated cannot be combined with minRating.");
     }
+    if (filters.notInAlbum && filters.album) {
+      throw new InputError("notInAlbum cannot be combined with album.");
+    }
 
     const { place = {}, camera = {} } = filters;
     const [people, album, city, state, country, make, model, lens, tags] = await Promise.all([
@@ -511,6 +532,10 @@ export class PhotoLibrary {
     if (album) {
       filter.albumIds = { any: [album.id] };
       applied.album = album;
+    }
+    if (filters.notInAlbum) {
+      filter.hasAlbums = { eq: false };
+      applied.notInAlbum = true;
     }
     if (city) {
       filter.city = { in: city };
@@ -1197,6 +1222,121 @@ export class PhotoLibrary {
   async restorePhotos(ids: string[]): Promise<{ restored: number; skipped?: Skipped[] }> {
     const { changed, skipped } = await restore(this.client, ids);
     return { restored: changed, ...(skipped.length > 0 ? { skipped } : {}) };
+  }
+
+  /** The albums as they are now: a change must not start from a list that is minutes old. */
+  private albumsNow(): Promise<Album[]> {
+    return this.load(this.albums, () => this.client.listAlbums());
+  }
+
+  /** The change to the albums that is under way, for the next one to wait for. */
+  private albumChange: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Makes a change to the albums once those before it are done, so that no two of them can take the
+   * same name. The list is loaded anew afterwards, however it ended.
+   */
+  private changeAlbums<T>(change: () => Promise<T>): Promise<T> {
+    const made = this.albumChange.then(change).finally(() => {
+      // `expires` keeps out a list that was asked for before the change and arrives after it.
+      const expires = Date.now() + this.cacheTtlMs;
+      Object.assign(this.albums, { list: undefined, loading: undefined, expires });
+    });
+    this.albumChange = made.catch(() => undefined);
+    return made;
+  }
+
+  private albumLink({ id, albumName }: Album) {
+    return { id, name: albumName, url: `${this.options.publicUrl}/albums/${id}` };
+  }
+
+  /** `signal`, here and below: a change is not made for a caller who gave up on it meanwhile. */
+  async createAlbum(name: string, ids: string[], signal?: AbortSignal) {
+    const albums = await this.albumsNow();
+    freeName(albums, name);
+    const wanted =
+      ids.length > 0 ? await planAddition(this.client, albums, ids) : { photos: [], skipped: [] };
+    if (ids.length > 0 && wanted.photos.length === 0) {
+      const why = [...new Set(wanted.skipped.map(({ reason }) => reason))].join(" ");
+      throw new NotFoundError(`No album was made, as none of these photos can go in it. ${why}`);
+    }
+    const { album, changed, skipped } = await this.changeAlbums(async () => {
+      // Another call may have taken the name while the photos were looked up.
+      const free = freeName(await this.albumsNow(), name);
+      return createAlbum(this.client, free, wanted, signal);
+    });
+    return {
+      album: this.albumLink(album),
+      added: changed,
+      ...(skipped.length > 0 ? { skipped } : {}),
+    };
+  }
+
+  /** What a change to the photos of an album would do. Changes nothing. */
+  private async planPhotos(
+    ref: string,
+    find: (album: Album, albums: Album[]) => Promise<AlbumPhotos>,
+  ): Promise<AlbumPlan> {
+    const albums = await this.albumsNow();
+    const choice = albumToChange(albums, ref);
+    const [found, user] = await Promise.all([
+      find(choice.album, albums),
+      userOf(this.client, albums, choice.album),
+    ]);
+    const borrowed = user ? found.photos.filter(({ ownerId }) => ownerId !== user).length : 0;
+    return { ...choice, ...found, borrowed };
+  }
+
+  /** What putting these photos in an album would do. Changes nothing. */
+  planAddToAlbum(ref: string, ids: string[]): Promise<AlbumPlan> {
+    return this.planPhotos(ref, (album, albums) => planAddition(this.client, albums, ids, album));
+  }
+
+  async addToAlbum(plan: AlbumPlan, signal?: AbortSignal) {
+    const { changed, skipped } = await this.changeAlbums(() =>
+      addToAlbum(this.client, plan, signal),
+    );
+    return {
+      album: this.albumLink(plan.album),
+      added: changed,
+      ...(skipped.length > 0 ? { skipped } : {}),
+    };
+  }
+
+  /** What taking these photos out of an album would do. Changes nothing. */
+  planRemoveFromAlbum(ref: string, ids: string[]): Promise<AlbumPlan> {
+    return this.planPhotos(ref, (album) => planRemoval(this.client, album, ids));
+  }
+
+  async removeFromAlbum(plan: AlbumPlan, signal?: AbortSignal) {
+    const { changed, skipped } = await this.changeAlbums(() =>
+      removeFromAlbum(this.client, plan, signal),
+    );
+    return {
+      album: this.albumLink(plan.album),
+      removed: changed,
+      ...(skipped.length > 0 ? { skipped } : {}),
+    };
+  }
+
+  /** The album and the name it would get. Changes nothing. */
+  async planRenameAlbum(ref: string, name: string): Promise<AlbumChoice & { name: string }> {
+    const albums = await this.albumsNow();
+    const choice = albumToChange(albums, ref, name);
+    return { ...choice, name: freeName(albums, name, choice.album) };
+  }
+
+  async renameAlbum({ album, name }: { album: Album; name: string }, signal?: AbortSignal) {
+    if (name !== album.albumName) {
+      await this.changeAlbums(async () => {
+        freeName(await this.albumsNow(), name, album);
+        await renameAlbum(this.client, album, name, signal);
+      });
+    }
+    return {
+      album: this.albumLink({ ...album, albumName: name }),
+      previousName: album.albumName,
+    };
   }
 
   // ----- shaping ------------------------------------------------------------

@@ -10,6 +10,15 @@ export const REQUIRED_PERMISSIONS = ["asset.read", "asset.view", "person.read", 
  */
 export const CREATED_PERMISSIONS = [...REQUIRED_PERMISSIONS, "tag.read", "asset.statistics"];
 
+/** What each permission of the upkeep tools lets an app do, in the words of the sign-in page. */
+export const UPKEEP_ALLOWS: Record<string, string> = {
+  "asset.delete": "move photos to the trash and back",
+  "album.create": "make albums",
+  "albumAsset.create": "put photos in albums",
+  "albumAsset.delete": "take photos out of albums",
+  "album.update": "rename albums",
+};
+
 const HEADERS = {
   "content-type": "text/html; charset=utf-8",
   "cache-control": "no-store",
@@ -88,7 +97,7 @@ export function signInPage(view: SignInPage): Response {
   const code = (names: readonly string[]) => names.map((p) => `<code>${p}</code>`).join(", ");
   const permissions = code(REQUIRED_PERMISSIONS);
   const offersUpkeep = view.upkeep.permissions.length > 0;
-  const upkeep = code(view.upkeep.permissions);
+  const allowed = view.upkeep.permissions.map((p) => ({ code: code([p]), to: UPKEEP_ALLOWS[p] }));
   const keysUrl = escapeHtml(`${view.immichUrl}/user-settings?isOpen=api-keys`);
   const error = view.error ? `<p class="error" role="alert">${escapeHtml(view.error)}</p>` : "";
   const request = `<input type="hidden" name="request" value="${escapeHtml(view.request)}">`;
@@ -98,7 +107,10 @@ export function signInPage(view: SignInPage): Response {
 and sign in as usual.</li>
 <li>Create a key with only these permissions: ${permissions}, plus <code>tag.read</code>
 to search by tag and <code>asset.statistics</code> to count how many photos match.${
-    offersUpkeep ? `\nAdd ${upkeep} only if this app may also move photos to the trash.` : ""
+    offersUpkeep
+      ? `\nIf this app may also change your library, add only what it may do:
+<ul>${allowed.map(({ code, to }) => `<li>${code} to ${to}</li>`).join("\n")}</ul>`
+      : ""
   }</li>
 <li>Paste the key below.</li>
 </ol>
@@ -113,10 +125,11 @@ ${request}
   // Off unless ticked. It says what the permission allows, which is more than this server does.
   const upkeepChoice = `<label class="choice"><input type="checkbox" name="upkeep" value="on"${
     view.upkeep.chosen ? " checked" : ""
-  }>Also let this app move photos to the trash</label>
+  }>Also let this app change your library: ${allowed.map(({ to }) => to).join(", ")}</label>
 <p class="note">Leave this off unless you want it: an app can be misled by text it reads in a photo.
 What is in the trash can be restored until Immich deletes it. Immich has no permission for the trash
-alone, so the key (${upkeep}) could also delete for good; this server never does.</p>
+alone, so the key could also delete for good; this server never does. To allow only some of this,
+paste a key of your own below.</p>
 `;
 
   const passwordForm = `<form method="post" action="/authorize">
@@ -156,7 +169,7 @@ ${
     ? passwordForm
     : `${keyForm}
 <p class="note">${
-        offersUpkeep ? `Without ${upkeep} the key can only read.` : "The key can only read."
+        offersUpkeep ? "Without those, the key can only read." : "The key can only read."
       } To disconnect later, delete it in Immich.</p>`
 }`,
     view.status ?? 200,
