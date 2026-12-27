@@ -288,13 +288,16 @@ describe.skipIf(missing && !process.env.CI)("with the real ffmpeg", () => {
     fake.respond("GET", `/api/assets/${id(1)}`, () => Response.json(video(1, duration)));
     fake.respond("GET", `/api/assets/${id(1)}/video/playback`, (init) => {
       const range = /^bytes=(\d+)-(\d*)$/.exec(new Headers(init?.headers).get("range") ?? "");
-      const headers = { "content-type": type, "accept-ranges": "bytes" };
-      if (!range) return new Response(data, { headers });
-      const start = Number(range[1]);
-      const end = Math.min(range[2] ? Number(range[2]) : Number.POSITIVE_INFINITY, data.length - 1);
+      const start = Number(range?.[1] ?? 0);
+      const end = Math.min(Number(range?.[2] || Number.POSITIVE_INFINITY), data.length - 1);
       return new Response(data.subarray(start, end + 1), {
-        status: 206,
-        headers: { ...headers, "content-range": `bytes ${start}-${end}/${data.length}` },
+        status: range ? 206 : 200,
+        headers: {
+          "content-type": type,
+          "accept-ranges": "bytes",
+          "content-length": String(end - start + 1),
+          ...(range ? { "content-range": `bytes ${start}-${end}/${data.length}` } : {}),
+        },
       });
     });
     return { fake, library };
